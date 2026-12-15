@@ -23,6 +23,6 @@ COPY --from=builder /app/apps/web/.env.example ./.env
 
 ENV DATABASE_URL=sqlite://database/database.sqlite
 ENV APP_ENV=production
-EXPOSE 10000
+EXPOSE 8000
 
 CMD ["/bin/sh", "-c", "mkdir -p database && sqlite3 database/database.sqlite 'CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, score INTEGER NOT NULL, files_scanned INTEGER NOT NULL, findings_count INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);' && exec /usr/local/bin/shipcheck-web"]
