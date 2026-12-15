@@ -1,0 +1,7 @@
+/target/
+**/node_modules/
+**/.env
+**/database/*.sqlite
+**/database/*.sqlite-*
+apps/web/public/build/
+.DS_Store

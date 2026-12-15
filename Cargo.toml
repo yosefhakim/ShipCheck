@@ -3,4 +3,5 @@ resolver = "2"
 members = [
     "crates/shipcheck-core",
     "crates/shipcheck-cli",
+    "apps/web",
 ]
