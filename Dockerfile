@@ -11,7 +11,7 @@ COPY . .
 COPY --from=frontend /app/apps/web/public/build ./apps/web/public/build
 RUN cargo build --release -p web
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git sqlite3 libssl3 && \
     rm -rf /var/lib/apt/lists/*
@@ -23,7 +23,8 @@ COPY --from=builder /app/apps/web/.env.example ./.env
 
 ENV DATABASE_URL=sqlite://database/database.sqlite
 ENV APP_ENV=production
-ENV HOST=0.0.0.0
-EXPOSE 8000
+ENV SERVER_HOST=0.0.0.0
+ENV SERVER_PORT=10000
+EXPOSE 10000
 
 CMD ["/bin/sh", "-c", "mkdir -p database && chmod -R 777 database && sqlite3 database/database.sqlite 'CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, score INTEGER NOT NULL, files_scanned INTEGER NOT NULL, findings_count INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);' && exec /usr/local/bin/shipcheck-web"]
