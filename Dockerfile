@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app/apps/web
 COPY --from=builder /app/target/release/web /usr/local/bin/shipcheck-web
 COPY --from=builder /app/apps/web/public ./public
+COPY --from=builder /app/apps/web/resources/views ./resources/views
 COPY --from=builder /app/apps/web/.env.example ./.env
 
 ENV DATABASE_URL=sqlite://database/database.sqlite
