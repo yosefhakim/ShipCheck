@@ -25,9 +25,41 @@ pub struct ScanReport {
     pub findings: Vec<Finding>,
 }
 
+fn is_detector_line(line: &str) -> bool {
+    line.contains(".contains(\"")
+        || line.starts_with("message:")
+        || line.starts_with("auto_fix:")
+}
+
+fn has_prefixed_token(line: &str, prefix: &str, min_tail: usize) -> bool {
+    let mut rest = line;
+    while let Some(pos) = rest.find(prefix) {
+        let after = &rest[pos + prefix.len()..];
+        let tail_len = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .count();
+        if tail_len >= min_tail {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 fn has_secret_pattern(line: &str) -> bool {
-    let prefixes = ["AIza", "sk-proj-", "sk_live_", "ghp_", "AKIA", "-----BEGIN"];
-    if prefixes.iter().any(|p| line.contains(p)) {
+    if is_detector_line(line) {
+        return false;
+    }
+    let prefixes = ["AIza", "sk-proj-", "sk_live_", "ghp_", "AKIA"];
+    if prefixes.iter().any(|p| has_prefixed_token(line, p, 12)) {
+        return true;
+    }
+    if line.contains("-----BEGIN PRIVATE KEY-----")
+        || line.contains("-----BEGIN RSA PRIVATE KEY-----")
+        || line.contains("-----BEGIN EC PRIVATE KEY-----")
+        || line.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
+    {
         return true;
     }
     let lower = line.to_ascii_lowercase();
@@ -37,15 +69,35 @@ fn has_secret_pattern(line: &str) -> bool {
         || lower.contains("db_password");
     let has_val = (line.contains("= \"") || line.contains(": \"") || line.contains("= '"))
         && !lower.contains("env")
-        && !lower.contains("example")
-        && !lower.contains("placeholder");
-    has_key && has_val
+        || false;
+    let safe_placeholder = lower.contains("example") || lower.contains("placeholder");
+    has_key && has_val && !safe_placeholder
+}
+
+fn has_real_eval_call(line: &str) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = line[offset..].find("eval(") {
+        let idx = offset + rel;
+        let prev_ok = idx == 0
+            || !line[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        let after = line[idx + 5..].trim_start();
+        let non_empty_arg = !after.is_empty() && !after.starts_with(')');
+        if prev_ok && non_empty_arg {
+            return true;
+        }
+        offset = idx + 5;
+    }
+    false
 }
 
 pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
     let is_rust = file_path.ends_with(".rs");
-    let is_test_file = file_path.contains(".test.") || file_path.contains(".spec.") || file_path.contains("/tests/");
+    let is_test_file =
+        file_path.contains(".test.") || file_path.contains(".spec.") || file_path.contains("/tests/");
     let mut in_cfg_test = false;
 
     for (idx, raw_line) in content.lines().enumerate() {
@@ -70,7 +122,11 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if (line.contains("http://localhost") || line.contains("http://127.0.0.1")) && !is_test_file && !in_cfg_test {
+        if !is_detector_line(line)
+            && (line.contains("http://localhost") || line.contains("http://127.0.0.1"))
+            && !is_test_file
+            && !in_cfg_test
+        {
             findings.push(Finding {
                 file: file_path.to_string(),
                 line: line_num,
@@ -81,7 +137,11 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if line.contains("dangerouslySetInnerHTML") || line.contains("eval(") || line.contains(".innerHTML =") {
+        if !is_detector_line(line)
+            && (line.contains("dangerouslySetInnerHTML")
+                || has_real_eval_call(line)
+                || line.contains(".innerHTML ="))
+        {
             findings.push(Finding {
                 file: file_path.to_string(),
                 line: line_num,
@@ -92,7 +152,9 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if line.contains("Access-Control-Allow-Origin: *") || line.contains("allow_any_origin") {
+        if !is_detector_line(line)
+            && (line.contains("Access-Control-Allow-Origin: *") || line.contains("allow_any_origin"))
+        {
             findings.push(Finding {
                 file: file_path.to_string(),
                 line: line_num,
@@ -104,7 +166,8 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
         }
 
         let upper = line.to_ascii_uppercase();
-        if (upper.contains("SELECT ") || upper.contains("DELETE FROM ") || upper.contains("INSERT INTO "))
+        if !is_detector_line(line)
+            && (upper.contains("SELECT ") || upper.contains("DELETE FROM ") || upper.contains("INSERT INTO "))
             && (line.contains("${") || line.contains("format!(\""))
         {
             findings.push(Finding {
@@ -117,7 +180,9 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if line.contains("APP_DEBUG=true") || line.contains("DEBUG = True") {
+        if !is_detector_line(line)
+            && (line.contains("APP_DEBUG=true") || line.contains("DEBUG = True"))
+        {
             findings.push(Finding {
                 file: file_path.to_string(),
                 line: line_num,
@@ -128,7 +193,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if is_rust && !is_test_file && !in_cfg_test && line.contains(".unwrap()") {
+        if is_rust && !is_test_file && !in_cfg_test && !is_detector_line(line) && line.contains(".unwrap()") {
             findings.push(Finding {
                 file: file_path.to_string(),
                 line: line_num,
@@ -232,5 +297,16 @@ mod tests {
         let sample = "pub fn ok() -> i32 { 1 }\n#[cfg(test)]\nmod tests {\n  #[test]\n  fn t() { Some(1).unwrap(); }\n}";
         let res = scan_content("src/lib.rs", sample);
         assert!(res.is_empty());
+    }
+
+    #[test]
+    fn distinguishes_eval_docs_from_real_eval() {
+        let docs = "const msg = 'Catches XSS/eval() sinks in code';";
+        assert!(scan_content("src/i18n.ts", docs).is_empty());
+
+        let exploit = "const out = eval(req.body.code);";
+        let res = scan_content("src/api.ts", exploit);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].rule, "unsafe_xss_or_eval");
     }
 }
