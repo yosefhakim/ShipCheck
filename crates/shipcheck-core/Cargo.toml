@@ -1,6 +1,6 @@
 [package]
 name = "shipcheck-core"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Fast pre-deployment security, secret, and reliability scanner for AI-generated and Vibe-Coded apps"
 license = "MIT"
