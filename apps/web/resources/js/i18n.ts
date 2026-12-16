@@ -48,6 +48,7 @@ export interface Translation {
   docsScoringDesc: string;
   docsBadgeTitle: string;
   docsBadgeDesc: string;
+  docsBadgeSteps: string[];
   docsBadgeNote: string;
   docsCliTitle: string;
   docsCliDesc: string;
@@ -92,6 +93,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: 'يبدأ المشروع بـ 100 نقطة، ويتم خصم 25 نقطة لكل مشكلة CRITICAL، و15 نقطة لكل HIGH، و5 نقاط لكل MEDIUM. النتيجة 80+ تعني جاهز للنشر.',
     docsBadgeTitle: 'ما فائدة شارة Markdown في README.md؟',
     docsBadgeDesc: 'عند لصق كود الـ Markdown في ملف README.md بمستودعك على GitHub، يعرض GitHub شارة حية (مثل ShipCheck 100/100) تُظهر للزوار والمستخدمين أن مشروعك مفحوص وآمن، وتتحدث تلقائياً بعد كل فحص جديد.',
+    docsBadgeSteps: ['افحص رابط مستودعك على GitHub من تبويب الفاحص.', 'اضغط على زر نسخ كود Markdown اللي بيظهر جنب الشارة.', 'افتح ملف README.md في مستودعك على GitHub والصق الكود في أول سطر ثم اعمل Commit.'],
     docsBadgeNote: 'ملاحظة: لكي تظهر الصورة للعامة على GitHub، يجب أن يكون الموقع مستضافاً على دومين عام وليس على رابط محلي أو Codespaces مؤقت.',
     docsCliTitle: 'الاستخدام عبر الطرفية (CLI) ومكتبة Rust',
     docsCliDesc: 'يمكنك استخدام محرك الفحص مباشرة في مشاريعك أو في CI/CD عبر shipcheck-cli أو مكتبة shipcheck-core.',
@@ -134,6 +136,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: 'Every project starts at 100. Each CRITICAL issue deducts 25 points, HIGH deducts 15, and MEDIUM deducts 5. A score of 80+ indicates production readiness.',
     docsBadgeTitle: 'Why Use the README.md Markdown Badge?',
     docsBadgeDesc: 'Pasting the Markdown snippet into your GitHub README.md renders a live SVG shield (e.g. ShipCheck 100/100) showing visitors your repo is scanned and safe, updating automatically on every new scan.',
+    docsBadgeSteps: ['Scan your GitHub repository in the Scanner tab.', 'Click Copy Markdown next to the generated badge.', 'Paste it at the top of your README.md on GitHub and commit.'],
     docsBadgeNote: 'Note: For GitHub to render the badge publicly, ShipCheck must be deployed on a public domain (not a private or temporary Codespaces URL).',
     docsCliTitle: 'CLI & Rust Crate (shipcheck-core)',
     docsCliDesc: 'Run the scanner locally or inside CI/CD pipelines using shipcheck-cli or embed shipcheck-core directly in Rust.',
@@ -176,6 +179,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: 'Comienzas con 100 puntos. Cada fallo CRITICAL resta 25, HIGH resta 15 y MEDIUM resta 5. 80+ indica listo para producción.',
     docsBadgeTitle: '¿Para qué sirve la insignia Markdown en README.md?',
     docsBadgeDesc: 'Al pegar el código Markdown en tu README.md de GitHub, muestra una insignia SVG en vivo (ej. ShipCheck 100/100) que demuestra que tu proyecto es seguro.',
+    docsBadgeSteps: ['Escanea tu repositorio de GitHub en la pestaña Escáner.', 'Haz clic en Copiar Markdown junto a la insignia.', 'Pégalo al inicio de tu README.md en GitHub y haz commit.'],
     docsBadgeNote: 'Nota: Para que GitHub muestre la imagen públicamente, la app debe estar en un dominio público y no en un entorno temporal de Codespaces.',
     docsCliTitle: 'CLI y Crate de Rust (shipcheck-core)',
     docsCliDesc: 'Ejecuta el escáner en tu terminal o CI/CD con shipcheck-cli o integra shipcheck-core en Rust.',
@@ -218,6 +222,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: 'Começa em 100 pontos. CRITICAL desconta 25, HIGH desconta 15 e MEDIUM desconta 5. Acima de 80 está pronto para produção.',
     docsBadgeTitle: 'Para que serve o Badge Markdown no README.md?',
     docsBadgeDesc: 'Colando o trecho Markdown no README.md do GitHub, você exibe um selo SVG ao vivo (ex: ShipCheck 100/100) mostrando que seu projeto foi verificado.',
+    docsBadgeSteps: ['Escaneie seu repositório GitHub na aba Scanner.', 'Clique em Copiar Markdown ao lado do badge.', 'Cole no topo do seu README.md no GitHub e faça commit.'],
     docsBadgeNote: 'Nota: Para o GitHub exibir o selo publicamente, o ShipCheck precisa estar hospedado em um domínio público.',
     docsCliTitle: 'CLI e Crate Rust (shipcheck-core)',
     docsCliDesc: 'Use o shipcheck-cli no terminal ou CI/CD, ou importe shipcheck-core diretamente em projetos Rust.',
@@ -260,6 +265,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: 'Score initial de 100. CRITICAL retire 25 points, HIGH 15 points et MEDIUM 5 points. 80+ signifie prêt pour la mise en ligne.',
     docsBadgeTitle: 'À quoi sert le badge Markdown README.md ?',
     docsBadgeDesc: 'En collant cet extrait Markdown dans votre README.md sur GitHub, un badge SVG dynamique (ex: ShipCheck 100/100) prouve que votre code est vérifié.',
+    docsBadgeSteps: ['Analysez votre dépôt GitHub dans l’onglet Scanner.', 'Cliquez sur Copier Markdown à côté du badge.', 'Collez-le en haut de votre README.md sur GitHub et validez.'],
     docsBadgeNote: 'Note : pour que GitHub affiche le badge publiquement, ShipCheck doit être hébergé sur un domaine public.',
     docsCliTitle: 'CLI et Crate Rust (shipcheck-core)',
     docsCliDesc: 'Utilisez shipcheck-cli en ligne de commande ou en CI/CD, ou intégrez shipcheck-core en Rust.',
@@ -302,6 +308,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: '满分 100 分：CRITICAL 扣 25 分，HIGH 扣 15 分，MEDIUM 扣 5 分。80 分以上表示适合发布。',
     docsBadgeTitle: 'README.md 徽章有什么用？',
     docsBadgeDesc: '将 Markdown 代码粘贴到 GitHub 仓库的 README.md 中，即可展示实时 SVG 状态徽章（如 ShipCheck 100/100），向访客证明项目已通过安全检查。',
+    docsBadgeSteps: ['在“扫描器”标签页扫描你的 GitHub 仓库。', '点击徽章旁的“复制 Markdown”按钮。', '粘贴到 GitHub 仓库 README.md 顶部并提交即可显示。'],
     docsBadgeNote: '提示：需要将该服务部署到公网域名后，GitHub 才能公开加载徽章图片。',
     docsCliTitle: '命令行 (CLI) 与 Rust 库',
     docsCliDesc: '可通过 shipcheck-cli 在本地或 CI/CD 中运行，也可直接引入 shipcheck-core。',
@@ -344,6 +351,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: 'Startwert 100. CRITICAL zieht 25 Punkte ab, HIGH 15 und MEDIUM 5. Ab 80 Punkten ist das Projekt produktionsbereit.',
     docsBadgeTitle: 'Wozu dient das README.md Markdown-Badge?',
     docsBadgeDesc: 'Füge das Markdown-Snippet in deine GitHub README.md ein, um ein dynamisches SVG-Badge (z. B. ShipCheck 100/100) anzuzeigen.',
+    docsBadgeSteps: ['Scanne dein GitHub-Repo im Scanner-Tab.', 'Klicke neben dem Badge auf Markdown kopieren.', 'Füge es oben in deine README.md auf GitHub ein und committe.'],
     docsBadgeNote: 'Hinweis: Für die öffentliche Anzeige auf GitHub muss ShipCheck unter einer öffentlichen Domain laufen.',
     docsCliTitle: 'CLI & Rust-Crate (shipcheck-core)',
     docsCliDesc: 'Nutze shipcheck-cli im Terminal/CI oder binde shipcheck-core direkt in Rust ein.',
@@ -386,6 +394,7 @@ export const TRANSLATIONS: Record<Lang, Translation> = {
     docsScoringDesc: '100点満点から CRITICAL(-25)、HIGH(-15)、MEDIUM(-5) を減点します。80点以上が公開推奨ラインです。',
     docsBadgeTitle: 'README.md Markdown バッジの役割',
     docsBadgeDesc: 'GitHubのREADME.mdにMarkdownスニペットを貼ると、現在のスコアを示すSVGバッジ（例: ShipCheck 100/100）が自動表示されます。',
+    docsBadgeSteps: ['スキャナータブでGitHubリポジトリをスキャンします。', 'バッジ横の「Markdown をコピー」をクリックします。', 'GitHubのREADME.mdの先頭に貼り付けてコミットします。'],
     docsBadgeNote: '注意: GitHub上で公開表示するには、ShipCheckを公開ドメインにデプロイする必要があります。',
     docsCliTitle: 'CLI と Rust クレート',
     docsCliDesc: 'shipcheck-cli でターミナルやCI/CDから実行、または shipcheck-core をRustに組み込めます。',

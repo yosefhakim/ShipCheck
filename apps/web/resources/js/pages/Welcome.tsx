@@ -219,8 +219,13 @@ export default function Welcome() {
             <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-5 space-y-3">
               <h3 className="text-base font-bold text-amber-400">{t.docsBadgeTitle}</h3>
               <p className="text-sm text-slate-300 leading-relaxed">{t.docsBadgeDesc}</p>
+              <ol className="list-decimal list-inside text-xs text-slate-300 space-y-1">
+                {t.docsBadgeSteps.map((step, i) => (
+                  <li key={i}>{step}</li>
+                ))}
+              </ol>
               <div dir="ltr" className="bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs text-emerald-300 overflow-x-auto">
-                {`[[https://your-domain.com/badge?repo=https://github.com/user/repo]](https://your-domain.com)`}
+                {`[[${origin}/badge?repo=https://github.com/user/repo]](${origin})`}
               </div>
               <p className="text-xs text-slate-400">{t.docsBadgeNote}</p>
             </div>
