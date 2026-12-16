@@ -122,7 +122,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if !is_detector_line(line)
+        if !is_detector_line(line) && !is_test_file && !in_cfg_test
             && (line.contains("http://localhost") || line.contains("http://127.0.0.1"))
             && !is_test_file
             && !in_cfg_test
@@ -137,7 +137,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if !is_detector_line(line)
+        if !is_detector_line(line) && !is_test_file && !in_cfg_test
             && (line.contains("dangerouslySetInnerHTML")
                 || has_real_eval_call(line)
                 || line.contains(".innerHTML ="))
@@ -152,7 +152,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if !is_detector_line(line)
+        if !is_detector_line(line) && !is_test_file && !in_cfg_test
             && (line.contains("Access-Control-Allow-Origin: *") || line.contains("allow_any_origin"))
         {
             findings.push(Finding {
@@ -166,7 +166,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
         }
 
         let upper = line.to_ascii_uppercase();
-        if !is_detector_line(line)
+        if !is_detector_line(line) && !is_test_file && !in_cfg_test
             && (upper.contains("SELECT ") || upper.contains("DELETE FROM ") || upper.contains("INSERT INTO "))
             && (line.contains("${") || line.contains("format!(\""))
         {
@@ -180,7 +180,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         }
 
-        if !is_detector_line(line)
+        if !is_detector_line(line) && !is_test_file && !in_cfg_test
             && (line.contains("APP_DEBUG=true") || line.contains("DEBUG = True"))
         {
             findings.push(Finding {
