@@ -27,4 +27,4 @@ ENV SERVER_HOST=0.0.0.0
 ENV SERVER_PORT=10000
 EXPOSE 10000
 
-CMD ["/bin/sh", "-c", "mkdir -p database && chmod -R 777 database && sqlite3 database/database.sqlite 'CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, score INTEGER NOT NULL, files_scanned INTEGER NOT NULL, findings_count INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);' && exec /usr/local/bin/shipcheck-web"]
+CMD ["/bin/sh", "-c", "mkdir -p database && chmod -R 777 database && sqlite3 database/database.sqlite 'CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id INTEGER, ip_address TEXT, user_agent TEXT, payload TEXT NOT NULL, last_activity INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, score INTEGER NOT NULL, files_scanned INTEGER NOT NULL, findings_count INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);' && exec /usr/local/bin/shipcheck-web"]
