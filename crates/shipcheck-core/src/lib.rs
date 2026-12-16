@@ -26,7 +26,7 @@ pub struct ScanReport {
 }
 
 fn is_detector_line(line: &str) -> bool {
-    line.contains(".contains(\"")
+    line.contains(".contains(\"") || line.contains(".find(\"")
         || line.starts_with("message:")
         || line.starts_with("auto_fix:")
 }
