@@ -37,6 +37,7 @@ fn is_comment_line(line: &str) -> bool {
 fn is_detector_line(line: &str) -> bool {
     line.contains(".contains(\"")
         || line.contains(".find(\"")
+        || line.contains(".split_once(\"")
         || line.starts_with("message:")
         || line.starts_with("auto_fix:")
         || line.starts_with("rule:")
