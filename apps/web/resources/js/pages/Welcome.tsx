@@ -39,7 +39,7 @@ export default function Welcome() {
 
   const [page, setPage] = useState<'scanner' | 'docs'>('scanner');
   const [mode, setMode] = useState<'repo' | 'code'>('repo');
-  const [repoUrl, setRepoUrl] = useState('https://github.com/yosefhakim/LiquiCode');
+  const [repoUrl, setRepoUrl] = useState('');
   const [codeInput, setCodeInput] = useState('');
   const [filename, setFilename] = useState('app.ts');
   const [loading, setLoading] = useState(false);
@@ -69,6 +69,18 @@ export default function Welcome() {
 
   useEffect(() => {
     loadHistory();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('repo') || params.get('url');
+      if (raw && raw.trim()) {
+        const clean = raw.trim().startsWith('http')
+          ? raw.trim()
+          : `https://github.com/${raw.trim().replace(/^\/+/, '')}`;
+        setMode('repo');
+        setRepoUrl(clean);
+        runScan(clean);
+      }
+    }
   }, []);
 
   const runScan = async (overrideRepo?: string) => {
@@ -147,7 +159,10 @@ export default function Welcome() {
     : result
       ? `${origin}/badge?score=${result.score}`
       : '';
-  const badgeMarkdown = badgeUrl ? `[[${badgeUrl}]](${origin})` : '';
+  const reportUrl = result?.target.startsWith('https://github.com/')
+    ? `${origin}/?repo=${encodeURIComponent(result.target)}`
+    : origin;
+  const badgeMarkdown = badgeUrl ? `[[${badgeUrl}]](${reportUrl})` : '';
 
   return (
     <div dir={dir} className="min-h-screen bg-[#0a0d12] text-slate-100 p-6 font-sans">
@@ -225,7 +240,7 @@ export default function Welcome() {
                 ))}
               </ol>
               <div dir="ltr" className="bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs text-emerald-300 overflow-x-auto">
-                {`[[${origin}/badge?repo=https://github.com/user/repo]](${origin})`}
+                {`[[${origin}/badge?repo=https://github.com/user/repo]](${origin}/?repo=https://github.com/user/repo)`}
               </div>
               <p className="text-xs text-slate-400">{t.docsBadgeNote}</p>
             </div>

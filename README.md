@@ -6,7 +6,7 @@
 Catch exposed API secrets, hardcoded `localhost` URLs, XSS/`eval()`, SQL injection, and `.unwrap()` panics before shipping AI-generated & Vibe-Coded apps.
 
 <p>
-  <a href="https://jox.prod.page">
+  <a href="https://jox.prod.page/?repo=https://github.com/yosefhakim/ShipCheck">
     <img src="./badge.svg" alt="ShipCheck Score" />
   </a>
   <a href="https://crates.io/crates/shipcheck-core">
