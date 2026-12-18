@@ -1,4 +1,4 @@
-use shipcheck_core::{scan_directory, Finding, ScanReport, Severity};
+use shipcheck_core::{scan_directory, ScanReport, Severity};
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -29,10 +29,11 @@ fn json_escape(s: &str) -> String {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&")
-        .replace('<', "<")
-        .replace('>', ">")
-        .replace('"', """)
+    let amp = String::from(char::from(38));
+    s.replace(char::from(38), &format!("{amp}amp;"))
+        .replace(char::from(60), &format!("{amp}lt;"))
+        .replace(char::from(62), &format!("{amp}gt;"))
+        .replace(char::from(34), &format!("{amp}quot;"))
 }
 
 fn render_badge_svg(score: u8) -> String {
@@ -44,50 +45,49 @@ fn render_badge_svg(score: u8) -> String {
         "#ef4444"
     };
     let label = format!("{score}/100");
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="168" height="20" role="img" aria-label="ShipCheck: {label}">
-  <linearGradient id="s" x2="0" y2="100%">
-    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
-    <stop offset="1" stop-opacity=".1"/>
-  </linearGradient>
-  <clipPath id="r"><rect width="168" height="20" rx="3" fill="#fff"/></clipPath>
-  <g clip-path="url(#r)">
-    <rect width="78" height="20" fill="#1e293b"/>
-    <rect x="78" width="90" height="20" fill="{color}"/>
-    <rect width="168" height="20" fill="url(#s)"/>
-  </g>
-  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
-    <text x="39" y="14">ShipCheck</text>
-    <text x="123" y="14" font-weight="bold">{label}</text>
-  </g>
-</svg>"##
-    )
+    let mut s = String::new();
+    s.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"168\" height=\"20\" role=\"img\" aria-label=\"ShipCheck: ");
+    s.push_str(&label);
+    s.push_str("\">\n");
+    s.push_str("  <linearGradient id=\"s\" x2=\"0\" y2=\"100%\">\n");
+    s.push_str("    <stop offset=\"0\" stop-color=\"#bbb\" stop-opacity=\".1\"/>\n");
+    s.push_str("    <stop offset=\"1\" stop-opacity=\".1\"/>\n");
+    s.push_str("  </linearGradient>\n");
+    s.push_str("  <clipPath id=\"r\"><rect width=\"168\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath>\n");
+    s.push_str("  <g clip-path=\"url(#r)\">\n");
+    s.push_str("    <rect width=\"78\" height=\"20\" fill=\"#1e293b\"/>\n");
+    s.push_str(&format!("    <rect x=\"78\" width=\"90\" height=\"20\" fill=\"{color}\"/>\n"));
+    s.push_str("    <rect width=\"168\" height=\"20\" fill=\"url(#s)\"/>\n");
+    s.push_str("  </g>\n");
+    s.push_str("  <g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" font-size=\"11\">\n");
+    s.push_str("    <text x=\"39\" y=\"14\">ShipCheck</text>\n");
+    s.push_str(&format!("    <text x=\"123\" y=\"14\" font-weight=\"bold\">{label}</text>\n"));
+    s.push_str("  </g>\n</svg>\n");
+    s
 }
 
 fn render_json(target: &str, report: &ScanReport, duration_ms: f64) -> String {
-    let items: Vec<String> = report
-        .findings
-        .iter()
-        .map(|f: &Finding| {
-            format!(
-                r#"    {{"rule":"{}","severity":"{}","file":"{}","line":{},"message":"{}","auto_fix":"{}"}}"#,
-                json_escape(f.rule),
-                severity_str(&f.severity),
-                json_escape(&f.file),
-                f.line,
-                json_escape(&f.message),
-                json_escape(&f.auto_fix)
-            )
-        })
-        .collect();
-    format!(
-        "{{\n  \"target\": \"{}\",\n  \"score\": {},\n  \"files_scanned\": {},\n  \"duration_ms\": {:.2},\n  \"findings\": [\n{}\n  ]\n}}",
-        json_escape(target),
-        report.score,
-        report.files_scanned,
-        duration_ms,
-        items.join(",\n")
-    )
+    let mut out = String::from("{\n");
+    out.push_str(&format!("  \"target\": \"{}\",\n", json_escape(target)));
+    out.push_str(&format!("  \"score\": {},\n", report.score));
+    out.push_str(&format!("  \"files_scanned\": {},\n", report.files_scanned));
+    out.push_str(&format!("  \"duration_ms\": {:.2},\n", duration_ms));
+    out.push_str("  \"findings\": [\n");
+    for (idx, f) in report.findings.iter().enumerate() {
+        let comma = if idx + 1 < report.findings.len() { "," } else { "" };
+        out.push_str(&format!(
+            "    {{\"rule\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"message\":\"{}\",\"auto_fix\":\"{}\"}}{}\n",
+            json_escape(f.rule),
+            severity_str(&f.severity),
+            json_escape(&f.file),
+            f.line,
+            json_escape(&f.message),
+            json_escape(&f.auto_fix),
+            comma
+        ));
+    }
+    out.push_str("  ]\n}");
+    out
 }
 
 fn render_markdown(target: &str, report: &ScanReport, duration_ms: f64) -> String {
@@ -141,88 +141,48 @@ fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
             Severity::High => "rgba(245,158,11,.18);color:#fbbf24",
             Severity::Medium => "rgba(148,163,184,.2);color:#cbd5e1",
         };
+        let search = html_escape(&format!("{} {} {} {}", f.rule, f.file, f.message, f.auto_fix).to_lowercase());
         cards.push_str(&format!(
-            r#"<div class="card item" data-sev="{sev}" data-text="{search}">
-  <div class="row">
-    <div><span class="pill" style="background:{badge_bg}">{sev}</span> <strong>{rule}</strong></div>
-    <code>{file}:{line}</code>
-  </div>
-  <p>{msg}</p>
-  <div class="fix"><b>Auto-Fix:</b> {fix}</div>
-</div>"#,
-            sev = sev,
-            search = html_escape(&format!("{} {} {} {}", f.rule, f.file, f.message, f.auto_fix).to_lowercase()),
-            badge_bg = badge_bg,
-            rule = html_escape(f.rule),
-            file = html_escape(&f.file),
-            line = f.line,
-            msg = html_escape(&f.message),
-            fix = html_escape(&f.auto_fix)
+            "<div class=\"card item\" data-sev=\"{sev}\" data-text=\"{search}\">\n  <div class=\"row\"><div><span class=\"pill\" style=\"background:{badge_bg}\">{sev}</span> <strong>{}</strong></div><code>{}:{}</code></div>\n  <p>{}</p>\n  <div class=\"fix\"><b>Auto-Fix:</b> {}</div>\n</div>\n",
+            html_escape(f.rule),
+            html_escape(&f.file),
+            f.line,
+            html_escape(&f.message),
+            html_escape(&f.auto_fix)
         ));
     }
     if report.findings.is_empty() {
-        cards = r#"<div class="card clean">Project is clean and ready to ship!</div>"#.to_string();
+        cards = "<div class=\"card clean\">Project is clean and ready to ship!</div>".to_string();
     }
 
-    format!(
-        r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ShipCheck Report — {target}</title>
-<style>
-  body{{margin:0;background:#0a0d12;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px}}
-  .wrap{{max-width:960px;margin:0 auto}}
-  h1{{margin:0;color:#10b981;font-size:26px}}
-  .sub{{color:#94a3b8;font-size:13px;margin:4px 0 20px}}
-  .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}}
-  .stat{{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px}}
-  .stat span{{display:block;font-size:12px;color:#94a3b8}}
-  .stat b{{font-size:28px;display:block;margin-top:4px}}
-  .toolbar{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}}
-  button{{background:#111827;color:#cbd5e1;border:1px solid #1f2937;border-radius:10px;padding:7px 12px;cursor:pointer;font-weight:600;font-size:12px}}
-  button.active{{background:#10b981;color:#052e16;border-color:#10b981}}
-  input{{flex:1;min-width:200px;background:#0f172a;color:#e2e8f0;border:1px solid #1f2937;border-radius:10px;padding:8px 12px;font-size:13px}}
-  .card{{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px;margin-bottom:10px}}
-  .row{{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center}}
-  .pill{{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700}}
-  code{{color:#94a3b8;font-size:12px}}
-  p{{margin:10px 0;font-size:14px}}
-  .fix{{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.3);color:#34d399;border-radius:10px;padding:8px 12px;font-size:12px}}
-  .clean{{text-align:center;color:#34d399;font-weight:600;padding:28px}}
-</style></head>
-<body><div class="wrap">
-  <h1>ShipCheck Report</h1>
-  <div class="sub">Target: <code>{target}</code></div>
-  <div class="grid">
-    <div class="stat"><span>Readiness Score</span><b style="color:{score_color}">{score}/100</b></div>
-    <div class="stat"><span>Files Scanned</span><b>{files}</b></div>
-    <div class="stat"><span>Duration</span><b style="color:#22d3ee">{dur:.2} ms</b></div>
-    <div class="stat"><span>Findings</span><b>{total}</b></div>
-  </div>
-  <div class="toolbar">
-    <button class="active" onclick="setSev('ALL',this)">ALL ({total})</button>
-    <button onclick="setSev('CRITICAL',this)">CRITICAL ({crit})</button>
-    <button onclick="setSev('HIGH',this)">HIGH ({high})</button>
-    <button onclick="setSev('MEDIUM',this)">MEDIUM ({med})</button>
-    <input id="q" placeholder="Search file, rule, or message..." oninput="apply()">
-  </div>
-  <div id="list">{cards}</div>
-</div>
-<script>
-let sev='ALL';
-function setSev(s,btn){{sev=s;document.querySelectorAll('button').forEach(b=>b.classList.remove('active'));btn.classList.add('active');apply();}}
-function apply(){{const q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('.item').forEach(el=>{{const okS=sev==='ALL'||el.dataset.sev===sev;const okQ=!q||el.dataset.text.includes(q);el.style.display=okS&&okQ?'block':'none';}});}}
-</script></body></html>"#,
-        target = html_escape(target),
-        score_color = score_color,
-        score = report.score,
-        files = report.files_scanned,
-        dur = duration_ms,
-        total = report.findings.len(),
-        crit = crit,
-        high = high,
-        med = med,
-        cards = cards
-    )
+    let mut h = String::new();
+    h.push_str("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n");
+    h.push_str(&format!("<title>ShipCheck Report - {}</title>\n", html_escape(target)));
+    h.push_str("<style>\n");
+    h.push_str("body{margin:0;background:#0a0d12;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px}\n");
+    h.push_str(".wrap{max-width:960px;margin:0 auto}h1{margin:0;color:#10b981;font-size:26px}.sub{color:#94a3b8;font-size:13px;margin:4px 0 20px}\n");
+    h.push_str(".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}\n");
+    h.push_str(".stat{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px}.stat span{display:block;font-size:12px;color:#94a3b8}.stat b{font-size:28px;display:block;margin-top:4px}\n");
+    h.push_str(".toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}\n");
+    h.push_str("button{background:#111827;color:#cbd5e1;border:1px solid #1f2937;border-radius:10px;padding:7px 12px;cursor:pointer;font-weight:600;font-size:12px}button.active{background:#10b981;color:#052e16;border-color:#10b981}\n");
+    h.push_str("input{flex:1;min-width:200px;background:#0f172a;color:#e2e8f0;border:1px solid #1f2937;border-radius:10px;padding:8px 12px;font-size:13px}\n");
+    h.push_str(".card{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px;margin-bottom:10px}.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center}\n");
+    h.push_str(".pill{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700}code{color:#94a3b8;font-size:12px}p{margin:10px 0;font-size:14px}\n");
+    h.push_str(".fix{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.3);color:#34d399;border-radius:10px;padding:8px 12px;font-size:12px}.clean{text-align:center;color:#34d399;font-weight:600;padding:28px}\n");
+    h.push_str("</style></head><body><div class=\"wrap\">\n");
+    h.push_str(&format!("<h1>ShipCheck Report</h1><div class=\"sub\">Target: <code>{}</code></div>\n", html_escape(target)));
+    h.push_str(&format!("<div class=\"grid\"><div class=\"stat\"><span>Readiness Score</span><b style=\"color:{score_color}\">{}/100</b></div>", report.score));
+    h.push_str(&format!("<div class=\"stat\"><span>Files Scanned</span><b>{}</b></div>", report.files_scanned));
+    h.push_str(&format!("<div class=\"stat\"><span>Duration</span><b style=\"color:#22d3ee\">{duration_ms:.2} ms</b></div>"));
+    h.push_str(&format!("<div class=\"stat\"><span>Findings</span><b>{}</b></div></div>\n", report.findings.len()));
+    h.push_str(&format!("<div class=\"toolbar\"><button class=\"active\" onclick=\"setSev('ALL',this)\">ALL ({})</button>", report.findings.len()));
+    h.push_str(&format!("<button onclick=\"setSev('CRITICAL',this)\">CRITICAL ({crit})</button>"));
+    h.push_str(&format!("<button onclick=\"setSev('HIGH',this)\">HIGH ({high})</button>"));
+    h.push_str(&format!("<button onclick=\"setSev('MEDIUM',this)\">MEDIUM ({med})</button>"));
+    h.push_str("<input id=\"q\" placeholder=\"Search file, rule, or message...\" oninput=\"apply()\"></div>\n");
+    h.push_str(&format!("<div id=\"list\">{cards}</div></div>\n"));
+    h.push_str("<script>let sev='ALL';function setSev(s,b){sev=s;document.querySelectorAll('button').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply();}function apply(){const q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('.item').forEach(e=>{e.style.display=(sev==='ALL'||e.dataset.sev===sev)&&(!q||e.dataset.text.includes(q))?'block':'none';});}</script></body></html>\n");
+    h
 }
 
 fn open_in_browser(path: &Path) {
@@ -236,7 +196,7 @@ fn open_in_browser(path: &Path) {
 }
 
 fn print_help() {
-    println!("ShipCheck CLI — Fast pre-deployment security & readiness scanner");
+    println!("ShipCheck CLI - Fast pre-deployment security & readiness scanner");
     println!();
     println!("USAGE:");
     println!("  shipcheck [PATH] [OPTIONS]");
