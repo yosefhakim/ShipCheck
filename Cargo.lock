@@ -3561,14 +3561,14 @@ dependencies = [
 
 [[package]]
 name = "shipcheck-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "shipcheck-core",
 ]
 
 [[package]]
 name = "shipcheck-core"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "shlex"

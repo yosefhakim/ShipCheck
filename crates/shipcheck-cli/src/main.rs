@@ -1,4 +1,5 @@
 use shipcheck_core::{scan_directory, ScanReport, Severity};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -128,31 +129,44 @@ fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     let mut crit = 0;
     let mut high = 0;
     let mut med = 0;
-    let mut cards = String::new();
+    let mut grouped: BTreeMap<&str, Vec<_>> = BTreeMap::new();
     for f in &report.findings {
-        let sev = severity_str(&f.severity);
         match f.severity {
             Severity::Critical => crit += 1,
             Severity::High => high += 1,
             Severity::Medium => med += 1,
         }
-        let badge_bg = match f.severity {
-            Severity::Critical => "rgba(239,68,68,.18);color:#f87171",
-            Severity::High => "rgba(245,158,11,.18);color:#fbbf24",
-            Severity::Medium => "rgba(148,163,184,.2);color:#cbd5e1",
-        };
-        let search = html_escape(&format!("{} {} {} {}", f.rule, f.file, f.message, f.auto_fix).to_lowercase());
+        grouped.entry(f.file.as_str()).or_default().push(f);
+    }
+
+    let mut cards = String::new();
+    for (file, items) in &grouped {
         cards.push_str(&format!(
-            "<div class=\"card item\" data-sev=\"{sev}\" data-text=\"{search}\">\n  <div class=\"row\"><div><span class=\"pill\" style=\"background:{badge_bg}\">{sev}</span> <strong>{}</strong></div><code>{}:{}</code></div>\n  <p>{}</p>\n  <div class=\"fix\"><b>Auto-Fix:</b> {}</div>\n</div>\n",
-            html_escape(f.rule),
-            html_escape(&f.file),
-            f.line,
-            html_escape(&f.message),
-            html_escape(&f.auto_fix)
+            "<div class=\"file-group\">\n  <div class=\"file-head\"><code>{}</code><span class=\"count\">{} issue{}</span></div>\n",
+            html_escape(file),
+            items.len(),
+            if items.len() == 1 { "" } else { "s" }
         ));
+        for f in items {
+            let sev = severity_str(&f.severity);
+            let badge_bg = match f.severity {
+                Severity::Critical => "rgba(239,68,68,.18);color:#f87171",
+                Severity::High => "rgba(245,158,11,.18);color:#fbbf24",
+                Severity::Medium => "rgba(148,163,184,.2);color:#cbd5e1",
+            };
+            let search = html_escape(&format!("{} {} {} {}", f.rule, f.file, f.message, f.auto_fix).to_lowercase());
+            cards.push_str(&format!(
+                "  <div class=\"item\" data-sev=\"{sev}\" data-text=\"{search}\">\n    <div class=\"row\"><div><span class=\"pill\" style=\"background:{badge_bg}\">{sev}</span> <strong>{}</strong></div><code>line {}</code></div>\n    <p>{}</p>\n    <div class=\"fix\"><b>Auto-Fix:</b> {}</div>\n  </div>\n",
+                html_escape(f.rule),
+                f.line,
+                html_escape(&f.message),
+                html_escape(&f.auto_fix)
+            ));
+        }
+        cards.push_str("</div>\n");
     }
     if report.findings.is_empty() {
-        cards = "<div class=\"card clean\">Project is clean and ready to ship!</div>".to_string();
+        cards = "<div class=\"file-group clean\">Project is clean and ready to ship!</div>".to_string();
     }
 
     let mut h = String::new();
@@ -166,8 +180,12 @@ fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     h.push_str(".toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}\n");
     h.push_str("button{background:#111827;color:#cbd5e1;border:1px solid #1f2937;border-radius:10px;padding:7px 12px;cursor:pointer;font-weight:600;font-size:12px}button.active{background:#10b981;color:#052e16;border-color:#10b981}\n");
     h.push_str("input{flex:1;min-width:200px;background:#0f172a;color:#e2e8f0;border:1px solid #1f2937;border-radius:10px;padding:8px 12px;font-size:13px}\n");
-    h.push_str(".card{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px;margin-bottom:10px}.row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center}\n");
-    h.push_str(".pill{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700}code{color:#94a3b8;font-size:12px}p{margin:10px 0;font-size:14px}\n");
+    h.push_str(".file-group{background:#111827;border:1px solid #1f2937;border-radius:14px;margin-bottom:12px;overflow:hidden}\n");
+    h.push_str(".file-head{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#0f172a;padding:10px 16px;border-bottom:1px solid #1f2937}\n");
+    h.push_str(".count{font-size:11px;color:#94a3b8;background:#1e293b;padding:2px 8px;border-radius:999px}\n");
+    h.push_str(".item{padding:14px 16px;border-bottom:1px solid #1f2937}.item:last-child{border-bottom:none}\n");
+    h.push_str(".row{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center}\n");
+    h.push_str(".pill{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700}code{color:#cbd5e1;font-size:12px;word-break:break-all}p{margin:8px 0;font-size:14px}\n");
     h.push_str(".fix{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.3);color:#34d399;border-radius:10px;padding:8px 12px;font-size:12px}.clean{text-align:center;color:#34d399;font-weight:600;padding:28px}\n");
     h.push_str("</style></head><body><div class=\"wrap\">\n");
     h.push_str(&format!("<h1>ShipCheck Report</h1><div class=\"sub\">Target: <code>{}</code></div>\n", html_escape(target)));
@@ -181,7 +199,7 @@ fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     h.push_str(&format!("<button onclick=\"setSev('MEDIUM',this)\">MEDIUM ({med})</button>"));
     h.push_str("<input id=\"q\" placeholder=\"Search file, rule, or message...\" oninput=\"apply()\"></div>\n");
     h.push_str(&format!("<div id=\"list\">{cards}</div></div>\n"));
-    h.push_str("<script>let sev='ALL';function setSev(s,b){sev=s;document.querySelectorAll('button').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply();}function apply(){const q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('.item').forEach(e=>{e.style.display=(sev==='ALL'||e.dataset.sev===sev)&&(!q||e.dataset.text.includes(q))?'block':'none';});}</script></body></html>\n");
+    h.push_str("<script>let sev='ALL';function setSev(s,b){sev=s;document.querySelectorAll('button').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply();}function apply(){const q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('.file-group').forEach(g=>{let vis=0;g.querySelectorAll('.item').forEach(e=>{const ok=(sev==='ALL'||e.dataset.sev===sev)&&(!q||e.dataset.text.includes(q));e.style.display=ok?'block':'none';if(ok)vis++;});if(g.querySelectorAll('.item').length){g.style.display=vis?'block':'none';}});}</script></body></html>\n");
     h
 }
 
