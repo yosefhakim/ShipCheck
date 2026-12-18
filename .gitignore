@@ -5,3 +5,4 @@
 **/database/*.sqlite-*
 apps/web/public/build/
 .DS_Store
+shipcheck-report.html
