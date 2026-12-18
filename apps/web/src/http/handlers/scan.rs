@@ -47,16 +47,8 @@ fn load_ignores(base: &Path) -> Vec<String> {
 }
 
 fn compute_score(findings: &[&shipcheck_core::Finding]) -> u8 {
-    let mut penalty: i32 = 0;
-    for f in findings {
-        let sev = format!("{:?}", f.severity).to_uppercase();
-        penalty += match sev.as_str() {
-            "CRITICAL" => 25,
-            "HIGH" => 15,
-            _ => 5,
-        };
-    }
-    (100 - penalty).clamp(0, 100) as u8
+    let owned: Vec<shipcheck_core::Finding> = findings.iter().map(|f| (*f).clone()).collect();
+    shipcheck_core::score_findings(&owned)
 }
 
 fn findings_to_json(findings: &[&shipcheck_core::Finding], base: Option<&Path>) -> Vec<serde_json::Value> {
