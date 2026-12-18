@@ -1,7 +1,17 @@
 [package]
 name = "shipcheck-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+description = "Fast pre-deployment security CLI, interactive HTML report, and SVG badge generator"
+license = "MIT"
+repository = "https://github.com/yosefhakim/ShipCheck"
+readme = "README.md"
+keywords = ["security", "scanner", "cli", "secrets", "static-analysis"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "shipcheck"
+path = "src/main.rs"
 
 [dependencies]
-shipcheck-core = { path = "../shipcheck-core" }
+shipcheck-core = { version = "0.1.1", path = "../shipcheck-core" }

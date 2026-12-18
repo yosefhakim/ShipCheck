@@ -1,0 +1,27 @@
+name: ShipCheck Badge
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run ShipCheck & update badge.svg
+        run: cargo run --release -p shipcheck-cli -- . --badge badge.svg
+      - name: Commit updated badge
+        if: github.event_name == 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add badge.svg
+          git diff --cached --quiet || git commit -m "chore: update ShipCheck badge [skip ci]"
+          git push

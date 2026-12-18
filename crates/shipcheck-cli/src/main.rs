@@ -1,31 +1,359 @@
-use shipcheck_core::{scan_directory, Severity};
+use shipcheck_core::{scan_directory, Finding, ScanReport, Severity};
 use std::env;
+use std::fs;
 use std::path::Path;
+use std::process::{self, Command};
 use std::time::Instant;
 
+fn severity_str(s: &Severity) -> &'static str {
+    match s {
+        Severity::Critical => "CRITICAL",
+        Severity::High => "HIGH",
+        Severity::Medium => "MEDIUM",
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&")
+        .replace('<', "<")
+        .replace('>', ">")
+        .replace('"', """)
+}
+
+fn render_badge_svg(score: u8) -> String {
+    let color = if score >= 80 {
+        "#10b981"
+    } else if score >= 50 {
+        "#f59e0b"
+    } else {
+        "#ef4444"
+    };
+    let label = format!("{score}/100");
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="168" height="20" role="img" aria-label="ShipCheck: {label}">
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+    <stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r"><rect width="168" height="20" rx="3" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="78" height="20" fill="#1e293b"/>
+    <rect x="78" width="90" height="20" fill="{color}"/>
+    <rect width="168" height="20" fill="url(#s)"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="39" y="14">ShipCheck</text>
+    <text x="123" y="14" font-weight="bold">{label}</text>
+  </g>
+</svg>"##
+    )
+}
+
+fn render_json(target: &str, report: &ScanReport, duration_ms: f64) -> String {
+    let items: Vec<String> = report
+        .findings
+        .iter()
+        .map(|f: &Finding| {
+            format!(
+                r#"    {{"rule":"{}","severity":"{}","file":"{}","line":{},"message":"{}","auto_fix":"{}"}}"#,
+                json_escape(f.rule),
+                severity_str(&f.severity),
+                json_escape(&f.file),
+                f.line,
+                json_escape(&f.message),
+                json_escape(&f.auto_fix)
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"target\": \"{}\",\n  \"score\": {},\n  \"files_scanned\": {},\n  \"duration_ms\": {:.2},\n  \"findings\": [\n{}\n  ]\n}}",
+        json_escape(target),
+        report.score,
+        report.files_scanned,
+        duration_ms,
+        items.join(",\n")
+    )
+}
+
+fn render_markdown(target: &str, report: &ScanReport, duration_ms: f64) -> String {
+    let mut out = format!(
+        "# ShipCheck Report\n\n- **Target:** `{target}`\n- **Score:** {}/100\n- **Files Scanned:** {}\n- **Duration:** {:.2} ms\n- **Findings:** {}\n\n",
+        report.score,
+        report.files_scanned,
+        duration_ms,
+        report.findings.len()
+    );
+    if report.findings.is_empty() {
+        out.push_str("All clear! No issues detected.\n");
+    } else {
+        out.push_str("## Findings\n\n");
+        for f in &report.findings {
+            out.push_str(&format!(
+                "### [{}] `{}` (`{}:{}`)\n- **Issue:** {}\n- **Fix:** {}\n\n",
+                severity_str(&f.severity),
+                f.rule,
+                f.file,
+                f.line,
+                f.message,
+                f.auto_fix
+            ));
+        }
+    }
+    out
+}
+
+fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
+    let score_color = if report.score >= 80 {
+        "#10b981"
+    } else if report.score >= 50 {
+        "#f59e0b"
+    } else {
+        "#ef4444"
+    };
+    let mut crit = 0;
+    let mut high = 0;
+    let mut med = 0;
+    let mut cards = String::new();
+    for f in &report.findings {
+        let sev = severity_str(&f.severity);
+        match f.severity {
+            Severity::Critical => crit += 1,
+            Severity::High => high += 1,
+            Severity::Medium => med += 1,
+        }
+        let badge_bg = match f.severity {
+            Severity::Critical => "rgba(239,68,68,.18);color:#f87171",
+            Severity::High => "rgba(245,158,11,.18);color:#fbbf24",
+            Severity::Medium => "rgba(148,163,184,.2);color:#cbd5e1",
+        };
+        cards.push_str(&format!(
+            r#"<div class="card item" data-sev="{sev}" data-text="{search}">
+  <div class="row">
+    <div><span class="pill" style="background:{badge_bg}">{sev}</span> <strong>{rule}</strong></div>
+    <code>{file}:{line}</code>
+  </div>
+  <p>{msg}</p>
+  <div class="fix"><b>Auto-Fix:</b> {fix}</div>
+</div>"#,
+            sev = sev,
+            search = html_escape(&format!("{} {} {} {}", f.rule, f.file, f.message, f.auto_fix).to_lowercase()),
+            badge_bg = badge_bg,
+            rule = html_escape(f.rule),
+            file = html_escape(&f.file),
+            line = f.line,
+            msg = html_escape(&f.message),
+            fix = html_escape(&f.auto_fix)
+        ));
+    }
+    if report.findings.is_empty() {
+        cards = r#"<div class="card clean">Project is clean and ready to ship!</div>"#.to_string();
+    }
+
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ShipCheck Report — {target}</title>
+<style>
+  body{{margin:0;background:#0a0d12;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px}}
+  .wrap{{max-width:960px;margin:0 auto}}
+  h1{{margin:0;color:#10b981;font-size:26px}}
+  .sub{{color:#94a3b8;font-size:13px;margin:4px 0 20px}}
+  .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}}
+  .stat{{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px}}
+  .stat span{{display:block;font-size:12px;color:#94a3b8}}
+  .stat b{{font-size:28px;display:block;margin-top:4px}}
+  .toolbar{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}}
+  button{{background:#111827;color:#cbd5e1;border:1px solid #1f2937;border-radius:10px;padding:7px 12px;cursor:pointer;font-weight:600;font-size:12px}}
+  button.active{{background:#10b981;color:#052e16;border-color:#10b981}}
+  input{{flex:1;min-width:200px;background:#0f172a;color:#e2e8f0;border:1px solid #1f2937;border-radius:10px;padding:8px 12px;font-size:13px}}
+  .card{{background:#111827;border:1px solid #1f2937;border-radius:14px;padding:16px;margin-bottom:10px}}
+  .row{{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center}}
+  .pill{{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700}}
+  code{{color:#94a3b8;font-size:12px}}
+  p{{margin:10px 0;font-size:14px}}
+  .fix{{background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.3);color:#34d399;border-radius:10px;padding:8px 12px;font-size:12px}}
+  .clean{{text-align:center;color:#34d399;font-weight:600;padding:28px}}
+</style></head>
+<body><div class="wrap">
+  <h1>ShipCheck Report</h1>
+  <div class="sub">Target: <code>{target}</code></div>
+  <div class="grid">
+    <div class="stat"><span>Readiness Score</span><b style="color:{score_color}">{score}/100</b></div>
+    <div class="stat"><span>Files Scanned</span><b>{files}</b></div>
+    <div class="stat"><span>Duration</span><b style="color:#22d3ee">{dur:.2} ms</b></div>
+    <div class="stat"><span>Findings</span><b>{total}</b></div>
+  </div>
+  <div class="toolbar">
+    <button class="active" onclick="setSev('ALL',this)">ALL ({total})</button>
+    <button onclick="setSev('CRITICAL',this)">CRITICAL ({crit})</button>
+    <button onclick="setSev('HIGH',this)">HIGH ({high})</button>
+    <button onclick="setSev('MEDIUM',this)">MEDIUM ({med})</button>
+    <input id="q" placeholder="Search file, rule, or message..." oninput="apply()">
+  </div>
+  <div id="list">{cards}</div>
+</div>
+<script>
+let sev='ALL';
+function setSev(s,btn){{sev=s;document.querySelectorAll('button').forEach(b=>b.classList.remove('active'));btn.classList.add('active');apply();}}
+function apply(){{const q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('.item').forEach(el=>{{const okS=sev==='ALL'||el.dataset.sev===sev;const okQ=!q||el.dataset.text.includes(q);el.style.display=okS&&okQ?'block':'none';}});}}
+</script></body></html>"#,
+        target = html_escape(target),
+        score_color = score_color,
+        score = report.score,
+        files = report.files_scanned,
+        dur = duration_ms,
+        total = report.findings.len(),
+        crit = crit,
+        high = high,
+        med = med,
+        cards = cards
+    )
+}
+
+fn open_in_browser(path: &Path) {
+    let p = path.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(&p).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("xdg-open").arg(&p).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = Command::new("cmd").args(["/C", "start", "", &p]).spawn();
+}
+
+fn print_help() {
+    println!("ShipCheck CLI — Fast pre-deployment security & readiness scanner");
+    println!();
+    println!("USAGE:");
+    println!("  shipcheck [PATH] [OPTIONS]");
+    println!();
+    println!("OPTIONS:");
+    println!("  --ui [FILE]          Generate interactive HTML report and open in browser");
+    println!("  --badge <FILE.svg>   Generate SVG readiness badge");
+    println!("  --json               Output report as JSON");
+    println!("  --md                 Output report as Markdown");
+    println!("  --fail-under <SCORE> Exit with code 1 if score is below SCORE");
+    println!("  -h, --help           Show this help message");
+}
+
 fn main() {
-    let target = env::args().nth(1).unwrap_or_else(|| ".".to_string());
-    let start = Instant::now();
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut target = ".".to_string();
+    let mut badge_path: Option<String> = None;
+    let mut ui_path: Option<String> = None;
+    let mut out_json = false;
+    let mut out_md = false;
+    let mut fail_under: Option<u8> = None;
 
-    match scan_directory(Path::new(&target)) {
-        Ok(report) => {
-            println!("=== ShipCheck Report ===");
-            println!("Target: {}", target);
-            println!("Files scanned: {} in {:?}", report.files_scanned, start.elapsed());
-            println!("Ship Readiness Score: {}/100", report.score);
-            println!("Findings: {}\n", report.findings.len());
-
-            for f in report.findings {
-                let sev = match f.severity {
-                    Severity::Critical => "CRITICAL",
-                    Severity::High => "HIGH",
-                    Severity::Medium => "MEDIUM",
-                };
-                println!("[{}] {} ({}:{})", sev, f.rule, f.file, f.line);
-                println!("  Issue: {}", f.message);
-                println!("  Fix:   {}\n", f.auto_fix);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return;
+            }
+            "--json" => out_json = true,
+            "--md" => out_md = true,
+            "--badge" => {
+                i += 1;
+                if i < args.len() {
+                    badge_path = Some(args[i].clone());
+                } else {
+                    eprintln!("Error: --badge requires a file path (e.g. --badge badge.svg)");
+                    process::exit(2);
+                }
+            }
+            "--ui" => {
+                if i + 1 < args.len() && !args[i + 1].starts_with('-') {
+                    i += 1;
+                    ui_path = Some(args[i].clone());
+                } else {
+                    ui_path = Some("shipcheck-report.html".to_string());
+                }
+            }
+            "--fail-under" => {
+                i += 1;
+                if i < args.len() {
+                    fail_under = args[i].parse::<u8>().ok();
+                } else {
+                    eprintln!("Error: --fail-under requires a number 0-100");
+                    process::exit(2);
+                }
+            }
+            other if !other.starts_with('-') => target = other.to_string(),
+            unknown => {
+                eprintln!("Unknown option: {unknown}\nRun `shipcheck --help` for usage.");
+                process::exit(2);
             }
         }
-        Err(e) => eprintln!("Failed to scan {}: {}", target, e),
+        i += 1;
+    }
+
+    let start = Instant::now();
+    let report = match scan_directory(Path::new(&target)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Scan failed: {e}");
+            process::exit(1);
+        }
+    };
+    let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+
+    if let Some(ref bp) = badge_path {
+        let svg = render_badge_svg(report.score);
+        if let Err(e) = fs::write(bp, svg) {
+            eprintln!("Failed to write badge to {bp}: {e}");
+            process::exit(1);
+        }
+        println!("Badge saved to {bp} ({}/100)", report.score);
+    }
+
+    if let Some(ref up) = ui_path {
+        let html = render_html(&target, &report, duration_ms);
+        let path = Path::new(up);
+        if let Err(e) = fs::write(path, html) {
+            eprintln!("Failed to write HTML report to {up}: {e}");
+            process::exit(1);
+        }
+        println!("Interactive report saved to {up}");
+        open_in_browser(path);
+    }
+
+    if out_json {
+        println!("{}", render_json(&target, &report, duration_ms));
+    } else if out_md {
+        println!("{}", render_markdown(&target, &report, duration_ms));
+    } else if badge_path.is_none() || ui_path.is_none() {
+        println!("=== ShipCheck Report ===");
+        println!("Target: {target}");
+        println!("Files scanned: {} in {:.2}ms", report.files_scanned, duration_ms);
+        println!("Ship Readiness Score: {}/100", report.score);
+        println!("Findings: {}", report.findings.len());
+        for f in &report.findings {
+            println!("\n[{}] {} ({}:{})", severity_str(&f.severity), f.rule, f.file, f.line);
+            println!("  Issue: {}", f.message);
+            println!("  Fix:   {}", f.auto_fix);
+        }
+    }
+
+    if let Some(min_score) = fail_under {
+        if report.score < min_score {
+            eprintln!("ShipCheck failed: score {}/100 is below --fail-under {min_score}", report.score);
+            process::exit(1);
+        }
     }
 }
