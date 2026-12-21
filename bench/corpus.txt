@@ -1,6 +1,6 @@
-# ShipCheck Real-World Corpus Benchmark
-# Public GitHub repos (shallow-cloned with --depth 1)
+# ShipCheck Real-World Multi-Ecosystem Corpus Benchmark (45 repos)
 
+# --- Rust: Web, Async, CLI & Core ---
 yosefhakim/laravel-paymob
 yosefhakim/ShipCheck
 tokio-rs/axum
@@ -11,11 +11,48 @@ dtolnay/anyhow
 BurntSushi/ripgrep
 rust-lang/mdBook
 actix/actix-web
+tokio-rs/tokio
+seanmonstar/reqwest
+launchbadge/sqlx
+rust-lang/cargo
+sharkdp/bat
+nushell/nushell
+
+# --- Laravel / PHP ---
 laravel/laravel
 laravel/prompts
+laravel/sanctum
 spatie/laravel-permission
+spatie/laravel-backup
 nunomaduro/collision
+filamentphp/filament
+livewire/livewire
+
+# --- JS / TS / Node / Frontend ---
 expressjs/express
+fastify/fastify
 sindresorhus/ky
 colinhacks/zod
 vitejs/vite
+vercel/next.js
+trpc/trpc
+prisma/prisma
+nestjs/nest
+
+# --- Python: API, Web & Tooling ---
+fastapi/fastapi
+pallets/flask
+psf/requests
+encode/httpx
+pydantic/pydantic
+
+# --- Go: API & Infra ---
+gin-gonic/gin
+gofiber/fiber
+go-chi/chi
+
+# --- Security, Auth & Payments SDKs ---
+supabase/auth
+stripe/stripe-node
+stripe/stripe-php
+OWASP/CheatSheetSeries
