@@ -17,6 +17,8 @@ pub mod secrets;
 pub mod taint;
 pub mod sarif;
 pub mod mcp;
+pub mod osv;
+pub mod ast_lite;
 
 use std::collections::HashSet;
 use std::fs;
@@ -696,11 +698,26 @@ pub fn score_findings_for_repo(files_scanned: usize, findings: &[Finding]) -> u8
             }
             continue;
         }
-        penalty += match f.severity {
+        let base_penalty = match f.severity {
             Severity::Critical => 20.0,
             Severity::High => 10.0,
             Severity::Medium => 3.0,
         };
+        let ctx_weight = context::classify_line(&f.file, &f.snippet).score_weight();
+        let evidence_weight = match f.rule {
+            "exposed_api_secret" | "hardcoded_db_connection" => {
+                secrets::assess_secret(&f.file, &f.snippet).confidence.max(0.15)
+            }
+            "sql_injection_risk"
+            | "command_injection_risk"
+            | "unsafe_xss_or_eval"
+            | "ssrf_risk"
+            | "open_redirect_risk" => {
+                taint::analyze_window(f.rule, &f.snippet).confidence.max(0.20)
+            }
+            _ => 1.0,
+        };
+        penalty += base_penalty * ctx_weight * evidence_weight;
     }
 
     if penalty == 0.0 {
@@ -1176,5 +1193,60 @@ mod v2_brain_tests {
         assert!(list.contains("shipcheck_analyze_taint"));
         let call = handle_mcp_request(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"shipcheck_assess_secret","arguments":{"path":"src/i18n/en.json","line":"apiKeyPlaceholder"}}}"#).unwrap();
         assert!(call.contains("is_likely_real=false"));
+    }
+}
+
+
+#[cfg(test)]
+mod v2_scoring_and_osv_tests {
+    use super::ast_lite::{is_comment_line, rust_cfg_test_start_line, strip_inline_comment};
+    use super::osv::{build_osv_batch_json, parse_cargo_lock, parse_go_mod, parse_requirements_txt};
+    use super::{score_findings_for_repo, Finding, Severity};
+
+    #[test]
+    fn parses_manifests_and_builds_osv_batch() {
+        let cargo = "[[package]]\nname = \"serde\"\nversion = \"1.0.215\"\n";
+        let pkgs = parse_cargo_lock(cargo);
+        assert_eq!(pkgs.len(), 1);
+        assert_eq!(pkgs[0].name, "serde");
+        assert!(build_osv_batch_json(&pkgs).contains("crates.io"));
+
+        let py = parse_requirements_txt("requests==2.32.0 # pinned\n");
+        assert_eq!(py.len(), 1);
+        assert_eq!(py[0].ecosystem, "PyPI");
+
+        let go = parse_go_mod("require (\n\tgithub.com/gin-gonic/gin v1.10.0\n)\n");
+        assert_eq!(go.len(), 1);
+        assert_eq!(go[0].version, "1.10.0");
+    }
+
+    #[test]
+    fn ast_lite_strips_comments_and_finds_cfg_test() {
+        assert!(is_comment_line("   // comment"));
+        assert_eq!(strip_inline_comment("let url = \"http://a//b\"; // tail").trim(), "let url = \"http://a//b\";");
+        assert_eq!(rust_cfg_test_start_line("fn main() {}\n#[cfg(test)]\nmod tests {}"), Some(2));
+    }
+
+    #[test]
+    fn weighted_scoring_penalizes_production_more_than_bundle() {
+        let prod = vec![Finding {
+            file: "src/auth.rs".to_string(),
+            line: 10,
+            rule: "sql_injection_risk",
+            severity: Severity::Critical,
+            message: "sqli".to_string(),
+            auto_fix: "bind".to_string(),
+            snippet: "db.query(req.query.id)".to_string(),
+        }];
+        let bundle = vec![Finding {
+            file: "packages/next/src/compiled/semver/index.js".to_string(),
+            line: 1,
+            rule: "sql_injection_risk",
+            severity: Severity::Critical,
+            message: "sqli".to_string(),
+            auto_fix: "bind".to_string(),
+            snippet: "var x = 1;".to_string(),
+        }];
+        assert!(score_findings_for_repo(10, &prod) < score_findings_for_repo(10, &bundle));
     }
 }
