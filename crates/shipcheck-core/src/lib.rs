@@ -110,7 +110,7 @@ fn normalize_path(path: &str) -> String {
 }
 
 fn is_test_or_docs_file(path: &str) -> bool {
-    let p = normalize_path(path);
+    let p = format!("/{}", normalize_path(path).trim_start_matches('/'));
     p.contains(".test.")
         || p.contains(".spec.")
         || p.contains("_test.")
