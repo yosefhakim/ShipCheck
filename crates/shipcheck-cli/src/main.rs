@@ -1,7 +1,11 @@
+use shipcheck_core::context::classify_line;
+use shipcheck_core::mcp::handle_mcp_request;
+use shipcheck_core::sarif::{render_sarif, SarifResult};
 use shipcheck_core::{scan_directory, ScanReport, Severity};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
+use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::{self, Command};
 use std::time::Instant;
@@ -11,6 +15,14 @@ fn severity_str(s: &Severity) -> &'static str {
         Severity::Critical => "CRITICAL",
         Severity::High => "HIGH",
         Severity::Medium => "MEDIUM",
+    }
+}
+
+fn sarif_level(s: &Severity) -> &'static str {
+    match s {
+        Severity::Critical => "error",
+        Severity::High => "warning",
+        Severity::Medium => "note",
     }
 }
 
@@ -77,10 +89,12 @@ fn render_json(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     out.push_str("  \"findings\": [\n");
     for (idx, f) in report.findings.iter().enumerate() {
         let comma = if idx + 1 < report.findings.len() { "," } else { "" };
+        let ctx = classify_line(&f.file, &f.snippet).as_str();
         out.push_str(&format!(
-            "    {{\"rule\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"message\":\"{}\",\"auto_fix\":\"{}\",\"snippet\":\"{}\"}}{}\n",
+            "    {{\"rule\":\"{}\",\"severity\":\"{}\",\"context\":\"{}\",\"file\":\"{}\",\"line\":{},\"message\":\"{}\",\"auto_fix\":\"{}\",\"snippet\":\"{}\"}}{}\n",
             json_escape(f.rule),
             severity_str(&f.severity),
+            ctx,
             json_escape(&f.file),
             f.line,
             json_escape(&f.message),
@@ -91,6 +105,24 @@ fn render_json(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     }
     out.push_str("  ]\n}");
     out
+}
+
+fn render_report_sarif(report: &ScanReport) -> String {
+    let results: Vec<SarifResult> = report
+        .findings
+        .iter()
+        .map(|f| {
+            let ctx = classify_line(&f.file, &f.snippet).as_str();
+            SarifResult {
+                rule_id: f.rule.to_string(),
+                level: sarif_level(&f.severity).to_string(),
+                message: format!("[context={ctx}] {} — Fix: {}", f.message, f.auto_fix),
+                uri: f.file.clone(),
+                line: f.line,
+            }
+        })
+        .collect();
+    render_sarif(env!("CARGO_PKG_VERSION"), &results)
 }
 
 fn render_markdown(target: &str, report: &ScanReport, duration_ms: f64) -> String {
@@ -106,12 +138,14 @@ fn render_markdown(target: &str, report: &ScanReport, duration_ms: f64) -> Strin
     } else {
         out.push_str("## Findings\n\n");
         for f in &report.findings {
+            let ctx = classify_line(&f.file, &f.snippet).as_str();
             out.push_str(&format!(
-                "### [{}] `{}` (`{}:{}`)\n- **Issue:** {}\n- **Fix:** {}\n\n",
+                "### [{}] `{}` (`{}:{}` — `{}`)\n- **Issue:** {}\n- **Fix:** {}\n\n",
                 severity_str(&f.severity),
                 f.rule,
                 f.file,
                 f.line,
+                ctx,
                 f.message,
                 f.auto_fix
             ));
@@ -151,14 +185,15 @@ fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
         ));
         for f in items {
             let sev = severity_str(&f.severity);
+            let ctx = classify_line(&f.file, &f.snippet).as_str();
             let badge_bg = match f.severity {
                 Severity::Critical => "rgba(239,68,68,.18);color:#f87171",
                 Severity::High => "rgba(245,158,11,.18);color:#fbbf24",
                 Severity::Medium => "rgba(148,163,184,.2);color:#cbd5e1",
             };
-            let search = html_escape(&format!("{} {} {} {}", f.rule, f.file, f.message, f.auto_fix).to_lowercase());
+            let search = html_escape(&format!("{} {} {} {} {}", f.rule, f.file, ctx, f.message, f.auto_fix).to_lowercase());
             cards.push_str(&format!(
-                "  <div class=\"item\" data-sev=\"{sev}\" data-text=\"{search}\">\n    <div class=\"row\"><div><span class=\"pill\" style=\"background:{badge_bg}\">{sev}</span> <strong>{}</strong></div><code>line {}</code></div>\n    <p>{}</p>\n    <div class=\"fix\"><b>Auto-Fix:</b> {}</div>\n  </div>\n",
+                "  <div class=\"item\" data-sev=\"{sev}\" data-text=\"{search}\">\n    <div class=\"row\"><div><span class=\"pill\" style=\"background:{badge_bg}\">{sev}</span> <span class=\"pill\" style=\"background:rgba(56,189,248,.14);color:#7dd3fc\">{ctx}</span> <strong>{}</strong></div><code>line {}</code></div>\n    <p>{}</p>\n    <div class=\"fix\"><b>Auto-Fix:</b> {}</div>\n  </div>\n",
                 html_escape(f.rule),
                 f.line,
                 html_escape(&f.message),
@@ -199,10 +234,23 @@ fn render_html(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     h.push_str(&format!("<button onclick=\"setSev('CRITICAL',this)\">CRITICAL ({crit})</button>"));
     h.push_str(&format!("<button onclick=\"setSev('HIGH',this)\">HIGH ({high})</button>"));
     h.push_str(&format!("<button onclick=\"setSev('MEDIUM',this)\">MEDIUM ({med})</button>"));
-    h.push_str("<input id=\"q\" placeholder=\"Search file, rule, or message...\" oninput=\"apply()\"></div>\n");
+    h.push_str("<input id=\"q\" placeholder=\"Search file, rule, context, or message...\" oninput=\"apply()\"></div>\n");
     h.push_str(&format!("<div id=\"list\">{cards}</div></div>\n"));
     h.push_str("<script>let sev='ALL';function setSev(s,b){sev=s;document.querySelectorAll('button').forEach(x=>x.classList.remove('active'));b.classList.add('active');apply();}function apply(){const q=document.getElementById('q').value.toLowerCase();document.querySelectorAll('.file-group').forEach(g=>{let vis=0;g.querySelectorAll('.item').forEach(e=>{const ok=(sev==='ALL'||e.dataset.sev===sev)&&(!q||e.dataset.text.includes(q));e.style.display=ok?'block':'none';if(ok)vis++;});if(g.querySelectorAll('.item').length){g.style.display=vis?'block':'none';}});}</script></body></html>\n");
     h
+}
+
+fn run_mcp_stdio() {
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if let Some(resp) = handle_mcp_request(&line) {
+            if writeln!(stdout, "{resp}").is_err() || stdout.flush().is_err() {
+                break;
+            }
+        }
+    }
 }
 
 fn open_in_browser(path: &Path) {
@@ -216,15 +264,17 @@ fn open_in_browser(path: &Path) {
 }
 
 fn print_help() {
-    println!("ShipCheck CLI - Fast pre-deployment security & readiness scanner");
+    println!("ShipCheck CLI - Fast context-aware pre-deployment security scanner");
     println!();
     println!("USAGE:");
     println!("  shipcheck [PATH] [OPTIONS]");
+    println!("  shipcheck mcp");
     println!();
     println!("OPTIONS:");
     println!("  --ui [FILE]          Generate interactive HTML report and open in browser");
     println!("  --badge <FILE.svg>   Generate SVG readiness badge");
-    println!("  --json               Output report as JSON");
+    println!("  --json               Output report as JSON (with context classification)");
+    println!("  --sarif              Output report as SARIF 2.1.0 (for GitHub Security tab)");
     println!("  --md                 Output report as Markdown");
     println!("  --fail-under <SCORE> Exit with code 1 if score is below SCORE");
     println!("  -h, --help           Show this help message");
@@ -232,10 +282,17 @@ fn print_help() {
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+
+    if args.first().map(|s| s.as_str()) == Some("mcp") {
+        run_mcp_stdio();
+        return;
+    }
+
     let mut target = ".".to_string();
     let mut badge_path: Option<String> = None;
     let mut ui_path: Option<String> = None;
     let mut out_json = false;
+    let mut out_sarif = false;
     let mut out_md = false;
     let mut fail_under: Option<u8> = None;
 
@@ -247,6 +304,7 @@ fn main() {
                 return;
             }
             "--json" => out_json = true,
+            "--sarif" => out_sarif = true,
             "--md" => out_md = true,
             "--badge" => {
                 i += 1;
@@ -313,7 +371,9 @@ fn main() {
         open_in_browser(path);
     }
 
-    if out_json {
+    if out_sarif {
+        println!("{}", render_report_sarif(&report));
+    } else if out_json {
         println!("{}", render_json(&target, &report, duration_ms));
     } else if out_md {
         println!("{}", render_markdown(&target, &report, duration_ms));
@@ -324,7 +384,8 @@ fn main() {
         println!("Ship Readiness Score: {}/100", report.score);
         println!("Findings: {}", report.findings.len());
         for f in &report.findings {
-            println!("\n[{}] {} ({}:{})", severity_str(&f.severity), f.rule, f.file, f.line);
+            let ctx = classify_line(&f.file, &f.snippet).as_str();
+            println!("\n[{}] [{}] {} ({}:{})", severity_str(&f.severity), ctx, f.rule, f.file, f.line);
             println!("  Issue: {}", f.message);
             println!("  Fix:   {}", f.auto_fix);
         }
