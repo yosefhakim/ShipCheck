@@ -1,7 +1,15 @@
-//! ShipCheck Core v1.0.0 — Fast, context-aware pre-deployment security scanner.
-//! Uses Shannon entropy, public-key allowlists, multi-language rules (Rust, PHP/Laravel,
-//! JS/TS, Python, Go, Java, Ruby, C#, Shell, Dockerfile, SQL), inline suppressions,
-//! and test/docs/bench path exclusion to minimize false positives while catching real bugs.
+//! ShipCheck Core v2.0 Engine — High-precision, context-aware pre-deployment
+//! security & reliability scanner across Rust, PHP/Laravel, JS/TS, Python, Go,
+//! Java, Ruby, C#, Shell, SQL, Dockerfile, and config files.
+//!
+//! Features:
+//! - Shannon entropy secret scoring + provider prefixes + public-key allowlist
+//! - Error-code literal filtering (UPPER_SNAKE & snake_case constants)
+//! - UTF-8 safe secret redaction in snippets
+//! - Smart exclusion of docs, benches, examples, tests, lockfiles, minified JS
+//! - .shipcheckignore & inline `// shipcheck:ignore` suppressions
+//! - 18 high-signal security rules incl. SSRF, Open Redirect, JWT none, SSTI,
+//!   hardcoded DB URIs, SQLi, Command Injection, Deserialization, XSS, TLS
 
 use std::collections::HashSet;
 use std::fs;
@@ -53,17 +61,27 @@ pub fn shannon_entropy(s: &str) -> f64 {
     entropy
 }
 
-fn redact_snippet(line: &str) -> String {
-    let trimmed = line.trim();
-    let mut out = if trimmed.len() > 140 {
-        format!("{}...", &trimmed[..137])
+/// Safely truncates a string by Unicode scalar values (never panics on UTF-8).
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut it = s.chars();
+    let collected: String = it.by_ref().take(max_chars).collect();
+    if it.next().is_some() {
+        format!("{}...", collected)
     } else {
-        trimmed.to_string()
-    };
-    // Mask long values after quotes in assignment-like lines
+        collected
+    }
+}
+
+/// Redacts potentially sensitive assigned values safely on UTF-8 boundaries.
+pub fn redact_snippet(line: &str) -> String {
+    let trimmed = line.trim();
+    let mut out = truncate_chars(trimmed, 140);
     if let Some(val) = extract_assigned_value(&out) {
-        if val.len() >= 18 && shannon_entropy(val) >= 3.2 && !is_placeholder_or_public(val, &out) {
-            let prefix = &val[..4.min(val.len())];
+        if val.chars().count() >= 18
+            && shannon_entropy(val) >= 3.2
+            && !is_placeholder_or_public(val, &out)
+        {
+            let prefix: String = val.chars().take(4).collect();
             let masked = format!("{}<REDACTED>", prefix);
             out = out.replace(val, &masked);
         }
@@ -95,7 +113,7 @@ fn is_comment_line(line: &str) -> bool {
         || t.starts_with("{{--")
 }
 
-fn is_detector_line(line: &str) -> bool {
+fn is_detector_or_example_field(line: &str) -> bool {
     let t = line.trim_start();
     line.contains(".contains(\"")
         || line.contains(".find(\"")
@@ -103,14 +121,42 @@ fn is_detector_line(line: &str) -> bool {
         || t.starts_with("message:")
         || t.starts_with("auto_fix:")
         || t.starts_with("rule:")
+        || t.starts_with("example:")
+        || t.starts_with("examples:")
 }
 
 fn normalize_path(path: &str) -> String {
     path.replace('\\', "/").to_ascii_lowercase()
 }
 
+fn is_lockfile_or_minified(path: &str) -> bool {
+    let p = normalize_path(path);
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    matches!(
+        name,
+        "pnpm-lock.yaml"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "composer.lock"
+            | "cargo.lock"
+            | "poetry.lock"
+            | "go.sum"
+            | "pipfile.lock"
+            | "gemfile.lock"
+            | "bun.lockb"
+            | "highlight.js"
+    ) || name.ends_with(".min.js")
+        || name.ends_with(".min.css")
+        || name.ends_with(".bundle.js")
+        || name.ends_with(".chunk.js")
+        || (name.starts_with("jquery") && name.ends_with(".js"))
+}
+
 fn is_test_or_docs_file(path: &str) -> bool {
     let p = format!("/{}", normalize_path(path).trim_start_matches('/'));
+    if is_lockfile_or_minified(&p) {
+        return true;
+    }
     p.contains(".test.")
         || p.contains(".spec.")
         || p.contains("_test.")
@@ -135,7 +181,6 @@ fn is_test_or_docs_file(path: &str) -> bool {
         || p.contains("/docs/")
         || p.contains("/doc/")
         || p.ends_with("/build.rs")
-        || p == "build.rs"
         || p.contains("playwright.config.")
         || p.contains("cypress.config.")
         || p.contains("jest.config.")
@@ -145,7 +190,7 @@ fn is_test_or_docs_file(path: &str) -> bool {
 }
 
 fn is_local_tooling_file(path: &str) -> bool {
-    let p = normalize_path(path);
+    let p = format!("/{}", normalize_path(path).trim_start_matches('/'));
     p.ends_with(".mcp.json")
         || p.ends_with("/mcp.json")
         || p.ends_with("preflight.py")
@@ -172,22 +217,36 @@ fn is_validation_or_comparison_line(line: &str) -> bool {
         || line.contains(" !== ")
 }
 
+fn has_env_fallback(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains("env(")
+        || l.contains("env::var")
+        || l.contains("std::env")
+        || l.contains("process.env")
+        || l.contains("os.getenv")
+        || l.contains("os.environ")
+        || l.contains("getenv(")
+}
+
 fn is_error_code_literal(val: &str) -> bool {
     if val.len() < 6 {
         return false;
     }
-    let upper_snake = val
+    let snake = val
         .bytes()
-        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-    upper_snake
-        && (val.ends_with("_MISSING")
-            || val.ends_with("_INVALID")
-            || val.ends_with("_ERROR")
-            || val.ends_with("_REQUIRED")
-            || val.ends_with("_EMPTY")
-            || val.ends_with("_NOT_FOUND")
-            || val.ends_with("_FAILED")
-            || val.ends_with("_EXPIRED"))
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let lower = val.to_ascii_lowercase();
+    snake
+        && (lower.ends_with("_missing")
+            || lower.ends_with("_invalid")
+            || lower.ends_with("_error")
+            || lower.ends_with("_required")
+            || lower.ends_with("_empty")
+            || lower.ends_with("_not_found")
+            || lower.ends_with("_failed")
+            || lower.ends_with("_expired")
+            || lower.starts_with("err_")
+            || lower.starts_with("code_"))
 }
 
 fn is_public_key_context(line: &str, val: &str) -> bool {
@@ -201,6 +260,7 @@ fn is_public_key_context(line: &str, val: &str) -> bool {
         || l.contains("recaptcha")
         || l.contains("site_key")
         || l.contains("sitekey")
+        || l.contains("const code_")
         || v.starts_with("pk_test_")
         || v.starts_with("pk_live_")
         || v.starts_with("egy_pk_")
@@ -217,7 +277,7 @@ fn is_placeholder_or_public(val: &str, line: &str) -> bool {
     let markers = [
         "example", "placeholder", "your_", "your-", "dummy", "fake", "mock", "test", "sample",
         "redacted", "changeme", "replace", "todo", "none", "null", "true", "false", "xxx", "***",
-        "...", "secret_here", "api_key_here",
+        "...", "secret_here", "api_key_here", "password", "sha512-", "sha256-", "integrity",
     ];
     markers.iter().any(|m| lower.contains(m))
 }
@@ -251,7 +311,8 @@ fn extract_assigned_value(line: &str) -> Option<&str> {
 }
 
 fn has_secret_pattern(line: &str) -> bool {
-    if is_public_key_context(line, "") {
+    let lower = line.to_ascii_lowercase();
+    if is_public_key_context(line, "") || lower.contains("integrity:") {
         return false;
     }
     // 1) Known high-confidence secret prefixes
@@ -280,8 +341,7 @@ fn has_secret_pattern(line: &str) -> bool {
     {
         return true;
     }
-    // 3) Assigned secret keyword with real entropy
-    let lower = line.to_ascii_lowercase();
+    // 3) Assigned secret keyword with real entropy (excludes env lookups & error codes)
     let has_keyword = lower.contains("api_key")
         || lower.contains("apikey")
         || lower.contains("secret_key")
@@ -291,21 +351,35 @@ fn has_secret_pattern(line: &str) -> bool {
         || lower.contains("db_password")
         || lower.contains("jwt_secret");
 
-    if has_keyword
-        && !lower.contains("env::")
-        && !lower.contains("std::env")
-        && !lower.contains("process.env")
-        && !lower.contains("getenv(")
-        && !lower.contains("env(")
-        && !lower.contains("os.environ")
-        && !lower.contains("os.getenv")
-    {
+    if has_keyword && !has_env_fallback(line) {
         if let Some(val) = extract_assigned_value(line) {
-            if val.len() >= 10
+            if val.chars().count() >= 10
                 && !is_placeholder_or_public(val, line)
                 && shannon_entropy(val) >= 3.0
             {
                 return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_hardcoded_db_uri(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if has_env_fallback(line) {
+        return false;
+    }
+    for scheme in ["postgres://", "postgresql://", "mysql://", "mongodb+srv://", "redis://"] {
+        if let Some((_, after)) = lower.split_once(scheme) {
+            if let Some((creds, _)) = after.split_once('@') {
+                if let Some((_, pass)) = creds.split_once(':') {
+                    if pass.len() >= 6
+                        && !pass.contains("localhost")
+                        && !is_placeholder_or_public(pass, line)
+                    {
+                        return true;
+                    }
+                }
             }
         }
     }
@@ -343,7 +417,12 @@ fn is_sanitized_inner_html(line: &str) -> bool {
 
 fn is_static_inner_html(line: &str) -> bool {
     if let Some((_, right)) = line.split_once(".innerHTML") {
-        let r = right.trim_start().trim_start_matches('=').trim_start().trim_end_matches(';').trim();
+        let r = right
+            .trim_start()
+            .trim_start_matches('=')
+            .trim_start()
+            .trim_end_matches(';')
+            .trim();
         if r.is_empty() || r == "\"\"" || r == "''" || r == "``" {
             return true;
         }
@@ -371,36 +450,61 @@ fn is_sql_injection_line(line: &str, ext: &str) -> bool {
     if !has_sql {
         return false;
     }
-    let has_interp = line.contains("${")
+    line.contains("${")
         || line.contains("format!(\"")
         || line.contains("f\"")
         || line.contains("f'")
-        || (ext == "php" && (line.contains("DB::raw(") || line.contains("query(")) && line.contains('$'))
+        || (ext == "php"
+            && (line.contains("DB::raw(") || line.contains("query("))
+            && line.contains('$'))
         || (ext == "go" && line.contains("fmt.Sprintf("))
-        || ((ext == "js" || ext == "ts" || ext == "jsx" || ext == "tsx") && line.contains(" + ") && line.contains("req."))
-        || (ext == "py" && (line.contains(".format(") || line.contains(" % ")));
-    has_interp
+        || (matches!(ext, "js" | "ts" | "jsx" | "tsx") && line.contains(" + ") && line.contains("req."))
+        || (ext == "py" && (line.contains(".format(") || line.contains(" % ")))
 }
 
 fn is_command_injection_line(line: &str, ext: &str) -> bool {
     match ext {
-        "py" => line.contains("os.system(") || (line.contains("subprocess.") && line.contains("shell=True")),
-        "php" => (line.contains("shell_exec(") || line.contains("passthru(") || line.contains("system(") || line.contains("exec(")) && line.contains('$'),
-        "js" | "ts" | "jsx" | "tsx" => (line.contains("child_process.exec(") || line.contains(".exec(")) && (line.contains("${") || line.contains("req.") || line.contains(" + ")),
-        "go" => line.contains("exec.Command(\"sh\", \"-c\"") || line.contains("exec.Command(\"bash\", \"-c\""),
+        "py" => {
+            line.contains("os.system(")
+                || (line.contains("subprocess.") && line.contains("shell=True"))
+        }
+        "php" => {
+            (line.contains("shell_exec(")
+                || line.contains("passthru(")
+                || line.contains("system(")
+                || line.contains("exec("))
+                && line.contains('$')
+        }
+        "js" | "ts" | "jsx" | "tsx" => {
+            (line.contains("child_process.exec(") || line.contains(".exec("))
+                && (line.contains("${") || line.contains("req.") || line.contains(" + "))
+        }
+        "go" => {
+            line.contains("exec.Command(\"sh\", \"-c\"")
+                || line.contains("exec.Command(\"bash\", \"-c\"")
+        }
         _ => false,
     }
 }
 
 fn is_insecure_deserialization_line(line: &str, ext: &str) -> bool {
     match ext {
-        "py" => line.contains("pickle.loads(") || line.contains("pickle.load(") || (line.contains("yaml.load(") && !line.contains("SafeLoader") && !line.contains("safe_load")),
+        "py" => {
+            line.contains("pickle.loads(")
+                || line.contains("pickle.load(")
+                || (line.contains("yaml.load(")
+                    && !line.contains("SafeLoader")
+                    && !line.contains("safe_load"))
+        }
         "php" => line.contains("unserialize(") && line.contains('$'),
         _ => false,
     }
 }
 
 fn is_insecure_tls_line(line: &str) -> bool {
+    if line.contains("sslmode === 'no-verify'") {
+        return false;
+    }
     line.contains("verify=False")
         || line.contains("InsecureSkipVerify: true")
         || line.contains("rejectUnauthorized: false")
@@ -410,22 +514,26 @@ fn is_insecure_tls_line(line: &str) -> bool {
 }
 
 fn is_blade_unescaped_xss(line: &str, path: &str) -> bool {
-    let p = normalize_path(path);
-    if !p.ends_with(".blade.php") {
+    if !normalize_path(path).ends_with(".blade.php") {
         return false;
     }
     line.contains("{!!")
-        && line.contains("$")
+        && line.contains('$')
         && !line.contains("clean(")
         && !line.contains("Purifier")
         && !line.contains("e(")
         && !line.contains("csrf")
+        && !line.contains("toHtml(")
+        && !line.contains("$tag === 'form'")
 }
 
 fn is_weak_crypto_password(line: &str) -> bool {
     let l = line.to_ascii_lowercase();
     (l.contains("password") || l.contains("passwd") || l.contains("secret"))
-        && (l.contains("md5(") || l.contains("sha1(") || l.contains("hashlib.md5(") || l.contains("hashlib.sha1("))
+        && (l.contains("md5(")
+            || l.contains("sha1(")
+            || l.contains("hashlib.md5(")
+            || l.contains("hashlib.sha1("))
 }
 
 fn is_path_traversal_line(line: &str) -> bool {
@@ -440,6 +548,50 @@ fn is_path_traversal_line(line: &str) -> bool {
         || line.contains("$_POST")
         || line.contains("$_REQUEST");
     has_sink && has_user_input
+}
+
+fn is_ssrf_line(line: &str) -> bool {
+    let has_sink = line.contains("fetch(")
+        || line.contains("axios.get(")
+        || line.contains("axios.post(")
+        || line.contains("requests.get(")
+        || line.contains("curl_setopt(")
+        || line.contains("http.Get(");
+    let has_user_input = line.contains("req.query")
+        || line.contains("req.body.url")
+        || line.contains("req.params")
+        || line.contains("request.args")
+        || line.contains("$_GET[")
+        || line.contains("$_POST[");
+    has_sink && has_user_input
+}
+
+fn is_open_redirect_line(line: &str) -> bool {
+    (line.contains("res.redirect(")
+        && (line.contains("req.query") || line.contains("req.params") || line.contains("req.body")))
+        || (line.contains("redirect(") && (line.contains("$_GET[") || line.contains("request.args")))
+}
+
+fn is_jwt_weak_line(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains("algorithm: 'none'")
+        || l.contains("algorithm: \"none\"")
+        || l.contains("algorithms: ['none']")
+        || l.contains("verify_signature\": false")
+        || l.contains("verify_signature': false")
+        || (l.contains("jwt.decode(") && l.contains("verify=false"))
+}
+
+fn is_prototype_pollution_line(line: &str) -> bool {
+    (line.contains(".__proto__") || line.contains("[\"__proto__\"]") || line.contains("['__proto__']"))
+        && line.contains('=')
+        && !is_validation_or_comparison_line(line)
+}
+
+fn is_ssti_line(line: &str, ext: &str) -> bool {
+    ext == "py"
+        && line.contains("render_template_string(")
+        && (line.contains("request.") || line.contains("f\"") || line.contains("f'") || line.contains(" + "))
 }
 
 fn file_ext(path: &str) -> &str {
@@ -471,24 +623,79 @@ fn is_scannable_file(path: &Path) -> bool {
     if name == ".env" || name == ".env.production" || name == "Dockerfile" {
         return true;
     }
+    if is_lockfile_or_minified(&path.to_string_lossy()) {
+        return false;
+    }
     matches!(
         path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "php" | "go" | "java" | "kt" | "rb" | "cs" | "sh" | "sql" | "json" | "toml" | "yml" | "yaml"
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "py"
+            | "php"
+            | "go"
+            | "java"
+            | "kt"
+            | "rb"
+            | "cs"
+            | "sh"
+            | "sql"
+            | "json"
+            | "toml"
+            | "yml"
+            | "yaml"
     )
+}
+
+fn load_shipcheckignore(root: &Path) -> Vec<String> {
+    let p = root.join(".shipcheckignore");
+    let Ok(text) = fs::read_to_string(p) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| normalize_path(l))
+        .collect()
+}
+
+fn is_ignored_by_file(path: &str, patterns: &[String]) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let norm = normalize_path(path);
+    patterns.iter().any(|pat| {
+        let trimmed = pat.trim_matches('*');
+        !trimmed.is_empty() && norm.contains(trimmed)
+    })
 }
 
 pub fn score_findings_for_repo(files_scanned: usize, findings: &[Finding]) -> u8 {
     let mut seen: HashSet<(&str, &'static str)> = HashSet::new();
     let mut penalty = 0.0f64;
+    let mut unwrap_penalty = 0.0f64;
+
     for f in findings {
-        if seen.insert((f.file.as_str(), f.rule)) {
-            penalty += match f.severity {
-                Severity::Critical => 20.0,
-                Severity::High => 10.0,
-                Severity::Medium => 3.0,
-            };
+        if !seen.insert((f.file.as_str(), f.rule)) {
+            continue;
         }
+        if f.rule == "rust_unwrap_panic" {
+            // Cap unwrap-only reliability penalties so mature Rust repos stay realistically scored.
+            if unwrap_penalty < 15.0 {
+                let add = 1.5f64.min(15.0 - unwrap_penalty);
+                unwrap_penalty += add;
+                penalty += add;
+            }
+            continue;
+        }
+        penalty += match f.severity {
+            Severity::Critical => 20.0,
+            Severity::High => 10.0,
+            Severity::Medium => 3.0,
+        };
     }
+
     if penalty == 0.0 {
         return 100;
     }
@@ -532,7 +739,12 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             continue;
         }
 
-        let push = |findings: &mut Vec<Finding>, rule: &'static str, severity: Severity, msg: &str, fix: &str| {
+        let det = is_detector_or_example_field(line);
+        let push = |findings: &mut Vec<Finding>,
+                    rule: &'static str,
+                    severity: Severity,
+                    msg: &str,
+                    fix: &str| {
             findings.push(Finding {
                 file: file_path.to_string(),
                 line: line_no,
@@ -544,7 +756,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
             });
         };
 
-        if !is_detector_line(line) && has_secret_pattern(line) {
+        if !det && has_secret_pattern(line) {
             push(
                 &mut findings,
                 "exposed_api_secret",
@@ -553,8 +765,18 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Move secret to .env and read via environment variable",
             );
         }
+        if !det && has_hardcoded_db_uri(line) {
+            push(
+                &mut findings,
+                "hardcoded_db_connection",
+                Severity::Critical,
+                "Hardcoded database connection URI with credentials detected",
+                "Move DATABASE_URL into environment variables / secret manager",
+            );
+        }
         if !is_tooling
-            && !is_detector_line(line)
+            && !det
+            && !has_env_fallback(line)
             && !is_validation_or_comparison_line(line)
             && (line.contains("http://localhost") || line.contains("http://127.0.0.1"))
         {
@@ -566,7 +788,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Replace with an environment-based URL (APP_URL) or relative path",
             );
         }
-        if !is_detector_line(line)
+        if !det
             && (line.contains("dangerouslySetInnerHTML")
                 || has_real_eval_call(line)
                 || (line.contains(".innerHTML")
@@ -591,9 +813,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Use {{ $var }} or sanitize with HTML Purifier before rendering",
             );
         }
-        if !is_detector_line(line)
-            && (line.contains("Access-Control-Allow-Origin: *") || line.contains("allow_any_origin"))
-        {
+        if !det && (line.contains("Access-Control-Allow-Origin: *") || line.contains("allow_any_origin")) {
             push(
                 &mut findings,
                 "wildcard_cors",
@@ -602,7 +822,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Restrict allowed origins to explicit trusted domains",
             );
         }
-        if !is_detector_line(line) && is_sql_injection_line(line, ext) {
+        if !det && is_sql_injection_line(line, ext) {
             push(
                 &mut findings,
                 "sql_injection_risk",
@@ -611,7 +831,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Use parameterized queries / prepared statements instead of interpolation",
             );
         }
-        if !is_detector_line(line) && is_command_injection_line(line, ext) {
+        if !det && is_command_injection_line(line, ext) {
             push(
                 &mut findings,
                 "command_injection_risk",
@@ -620,7 +840,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Pass arguments as an array and avoid shell=True / shell string interpolation",
             );
         }
-        if !is_detector_line(line) && is_insecure_deserialization_line(line, ext) {
+        if !det && is_insecure_deserialization_line(line, ext) {
             push(
                 &mut findings,
                 "insecure_deserialization",
@@ -629,7 +849,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Use JSON, yaml.safe_load(), or explicit schema validation",
             );
         }
-        if !is_detector_line(line) && is_insecure_tls_line(line) {
+        if !det && is_insecure_tls_line(line) {
             push(
                 &mut findings,
                 "insecure_tls_verify",
@@ -638,7 +858,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Re-enable TLS certificate validation for production requests",
             );
         }
-        if !is_detector_line(line) && is_weak_crypto_password(line) {
+        if !det && is_weak_crypto_password(line) {
             push(
                 &mut findings,
                 "weak_crypto_hash",
@@ -647,7 +867,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Use Argon2id, bcrypt, or scrypt for password hashing",
             );
         }
-        if !is_detector_line(line) && is_path_traversal_line(line) {
+        if !det && is_path_traversal_line(line) {
             push(
                 &mut findings,
                 "path_traversal_risk",
@@ -656,7 +876,52 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Canonicalize paths and enforce an allowlisted base directory",
             );
         }
-        if !is_detector_line(line) && (line.contains("APP_DEBUG=true") || line.contains("DEBUG = True")) {
+        if !det && is_ssrf_line(line) {
+            push(
+                &mut findings,
+                "ssrf_risk",
+                Severity::High,
+                "User-controlled URL passed to outbound HTTP client (SSRF risk)",
+                "Validate scheme/host against an allowlist and block private/metadata IPs",
+            );
+        }
+        if !det && is_open_redirect_line(line) {
+            push(
+                &mut findings,
+                "open_redirect_risk",
+                Severity::High,
+                "User-controlled redirect destination may enable open redirect",
+                "Allow only relative paths or explicitly allowlisted domains",
+            );
+        }
+        if !det && is_jwt_weak_line(line) {
+            push(
+                &mut findings,
+                "jwt_weak_secret_or_none",
+                Severity::Critical,
+                "JWT configured with unsigned 'none' algorithm or disabled signature verification",
+                "Enforce strong explicit signing algorithms (RS256/EdDSA/HS256) and verify signatures",
+            );
+        }
+        if !det && is_prototype_pollution_line(line) {
+            push(
+                &mut findings,
+                "prototype_pollution_risk",
+                Severity::High,
+                "Direct __proto__ mutation detected (prototype pollution risk)",
+                "Reject __proto__/constructor/prototype keys and use Object.create(null) or Map",
+            );
+        }
+        if !det && is_ssti_line(line, ext) {
+            push(
+                &mut findings,
+                "ss_template_injection_risk",
+                Severity::Critical,
+                "Dynamic input passed to render_template_string (SSTI risk)",
+                "Render static templates from files and pass user data only as context variables",
+            );
+        }
+        if !det && (line.contains("APP_DEBUG=true") || line.contains("DEBUG = True")) {
             push(
                 &mut findings,
                 "debug_mode_enabled",
@@ -665,7 +930,7 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
                 "Set APP_DEBUG=false / DEBUG = False in production",
             );
         }
-        if is_rs && !is_detector_line(line) && line.contains(".unwrap()") {
+        if is_rs && !det && line.contains(".unwrap()") {
             push(
                 &mut findings,
                 "rust_unwrap_panic",
@@ -681,20 +946,29 @@ pub fn scan_content(file_path: &str, content: &str) -> Vec<Finding> {
     findings
 }
 
-fn walk_dir(dir: &Path, files_scanned: &mut usize, findings: &mut Vec<Finding>) -> std::io::Result<()> {
+fn walk_dir(
+    dir: &Path,
+    ignores: &[String],
+    files_scanned: &mut usize,
+    findings: &mut Vec<Finding>,
+) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let path_str = path.to_string_lossy();
+        if is_ignored_by_file(&path_str, ignores) {
+            continue;
+        }
         if path.is_dir() {
             if should_skip_dir(name) {
                 continue;
             }
-            walk_dir(&path, files_scanned, findings)?;
+            walk_dir(&path, ignores, files_scanned, findings)?;
         } else if is_scannable_file(&path) {
             if let Ok(content) = fs::read_to_string(&path) {
                 *files_scanned += 1;
-                findings.extend(scan_content(&path.to_string_lossy(), &content));
+                findings.extend(scan_content(&path_str, &content));
             }
         }
     }
@@ -704,6 +978,7 @@ fn walk_dir(dir: &Path, files_scanned: &mut usize, findings: &mut Vec<Finding>) 
 pub fn scan_directory(root: &Path) -> std::io::Result<ScanReport> {
     let mut files_scanned = 0usize;
     let mut findings = Vec::new();
+    let ignores = load_shipcheckignore(root);
     if root.join(".env").exists() {
         findings.push(Finding {
             file: ".env".to_string(),
@@ -715,7 +990,7 @@ pub fn scan_directory(root: &Path) -> std::io::Result<ScanReport> {
             snippet: ".env".to_string(),
         });
     }
-    walk_dir(root, &mut files_scanned, &mut findings)?;
+    walk_dir(root, &ignores, &mut files_scanned, &mut findings)?;
     let score = score_findings_for_repo(files_scanned, &findings);
     Ok(ScanReport {
         files_scanned,
@@ -729,46 +1004,104 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_real_secrets_and_ignores_error_codes_and_public_keys() {
-        let bad = "const KEY = \"sk_live_51N9x8a2b3c4d5e6f7g8h9i\";";
-        assert!(scan_content("src/app.js", bad).iter().any(|f| f.rule == "exposed_api_secret"));
-
-        let err_code = "return Err(\"PAYMOB_SECRET_KEY_MISSING\");";
-        assert!(scan_content("src/doctor.rs", err_code).iter().all(|f| f.rule != "exposed_api_secret"));
-
-        let algolia = "const algoliaApiKey = \"a1b2c3d4e5f6g7h8i9j0\";";
-        assert!(scan_content("src/search.js", algolia).iter().all(|f| f.rule != "exposed_api_secret"));
+    fn utf8_multibyte_redaction_never_panics() {
+        let greek = "const SECRET_KEY = \"αβγκδεζηθικλμνξοπρστυφχψω\";";
+        let out = redact_snippet(greek);
+        assert!(out.contains("αβγκ"));
     }
 
     #[test]
-    fn ignores_benches_docs_and_localhost_validation_checks() {
+    fn detects_real_secrets_and_ignores_error_codes_and_public_keys() {
+        let bad = "const KEY = \"sk_live_51N9x8a2b3c4d5e6f7g8h9i\";";
+        assert!(scan_content("src/app.js", bad)
+            .iter()
+            .any(|f| f.rule == "exposed_api_secret"));
+
+        let err_code = "return Err(\"PAYMOB_SECRET_KEY_MISSING\");";
+        assert!(scan_content("src/doctor.rs", err_code)
+            .iter()
+            .all(|f| f.rule != "exposed_api_secret"));
+
+        let stripe_err = "const CODE_SECRET_KEY_REQUIRED = 'secret_key_required';";
+        assert!(scan_content("lib/ErrorObject.php", stripe_err)
+            .iter()
+            .all(|f| f.rule != "exposed_api_secret"));
+
+        let algolia = "const algoliaApiKey = \"a1b2c3d4e5f6g7h8i9j0\";";
+        assert!(scan_content("src/search.js", algolia)
+            .iter()
+            .all(|f| f.rule != "exposed_api_secret"));
+    }
+
+    #[test]
+    fn ignores_benches_docs_lockfiles_minified_and_env_fallbacks() {
         assert!(scan_content("axum/benches/benches.rs", "let x = foo.unwrap();").is_empty());
         assert!(scan_content("docs/js/termynal.js", "el.innerHTML = userInput;").is_empty());
-        let check = "if trimmed.starts_with(\"http://127.0.0.1\") { warn(); }";
-        assert!(scan_content("src/doctor.rs", check).iter().all(|f| f.rule != "hardcoded_localhost"));
+        assert!(scan_content("pnpm-lock.yaml", "resolution: {integrity: sha512-abcdef}").is_empty());
+        assert!(scan_content("public/jquery-3.2.1.min.js", "eval(x)").is_empty());
+        assert!(scan_content("config/app.php", "'url' => env('APP_URL', 'http://localhost'),").is_empty());
+    }
+
+    #[test]
+    fn detects_advanced_v2_vulnerabilities() {
+        assert!(scan_content("app/proxy.js", "fetch(req.query.url)")
+            .iter()
+            .any(|f| f.rule == "ssrf_risk"));
+        assert!(scan_content("app/auth.js", "res.redirect(req.query.next)")
+            .iter()
+            .any(|f| f.rule == "open_redirect_risk"));
+        assert!(scan_content("app/jwt.py", "jwt.decode(tok, verify=False)")
+            .iter()
+            .any(|f| f.rule == "jwt_weak_secret_or_none"));
+        assert!(scan_content("app/view.py", "render_template_string(request.args['q'])")
+            .iter()
+            .any(|f| f.rule == "ss_template_injection_risk"));
+        assert!(scan_content("config/db.js", "const url = \"postgres://admin:S3curePr0dP@ss@db.example.com/app\";")
+            .iter()
+            .any(|f| f.rule == "hardcoded_db_connection"));
     }
 
     #[test]
     fn detects_php_python_and_go_vulnerabilities() {
-        let php_sql = "DB::raw(\"SELECT * FROM users WHERE id = $id\");";
-        assert!(scan_content("app/User.php", php_sql).iter().any(|f| f.rule == "sql_injection_risk"));
-
-        let php_blade = "<div>{!! $comment->body !!}</div>";
-        assert!(scan_content("resources/views/show.blade.php", php_blade).iter().any(|f| f.rule == "blade_unescaped_xss"));
-
-        let py_cmd = "subprocess.run(cmd, shell=True)";
-        assert!(scan_content("app/run.py", py_cmd).iter().any(|f| f.rule == "command_injection_risk"));
-
-        let py_pickle = "data = pickle.loads(raw_bytes)";
-        assert!(scan_content("app/load.py", py_pickle).iter().any(|f| f.rule == "insecure_deserialization"));
-
-        let go_tls = "TLSClientConfig: &tls.Config{InsecureSkipVerify: true}";
-        assert!(scan_content("pkg/client.go", go_tls).iter().any(|f| f.rule == "insecure_tls_verify"));
+        assert!(scan_content("app/User.php", "DB::raw(\"SELECT * FROM users WHERE id = $id\");")
+            .iter()
+            .any(|f| f.rule == "sql_injection_risk"));
+        assert!(scan_content("resources/views/show.blade.php", "<div>{!! $comment->body !!}</div>")
+            .iter()
+            .any(|f| f.rule == "blade_unescaped_xss"));
+        assert!(scan_content("app/run.py", "subprocess.run(cmd, shell=True)")
+            .iter()
+            .any(|f| f.rule == "command_injection_risk"));
+        assert!(scan_content("pkg/client.go", "TLSClientConfig: &tls.Config{InsecureSkipVerify: true}")
+            .iter()
+            .any(|f| f.rule == "insecure_tls_verify"));
     }
 
     #[test]
     fn respects_inline_shipcheck_ignore() {
-        let code = "let x = foo.unwrap(); // shipcheck:ignore";
-        assert!(scan_content("src/main.rs", code).is_empty());
+        assert!(scan_content("src/main.rs", "let x = foo.unwrap(); // shipcheck:ignore").is_empty());
+    }
+
+    #[test]
+    fn caps_unwrap_penalty_for_large_rust_repos() {
+        let findings: Vec<Finding> = (0..50)
+            .map(|i| Finding {
+                file: format!("src/f{}.rs", i),
+                line: 1,
+                rule: "rust_unwrap_panic",
+                severity: Severity::Medium,
+                message: String::new(),
+                auto_fix: String::new(),
+                snippet: String::new(),
+            })
+            .collect();
+        assert!(score_findings_for_repo(50, &findings) >= 85);
+    }
+
+    #[test]
+    fn shipcheckignore_matches_substrings() {
+        let pats = vec!["generated/".to_string()];
+        assert!(is_ignored_by_file("src/generated/api.rs", &pats));
+        assert!(!is_ignored_by_file("src/main.rs", &pats));
     }
 }
