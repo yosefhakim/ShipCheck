@@ -1,0 +1,43 @@
+name: ShipCheck Corpus Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Number of repos to scan (0 = all)"
+        required: false
+        default: "0"
+  schedule:
+    - cron: "0 6 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build shipcheck-cli (release)
+        run: cargo build --release -p shipcheck-cli
+      - name: Run corpus benchmark
+        run: |
+          BIN="./target/release/shipcheck-cli"
+          [ -x "$BIN" ] || BIN="./target/release/shipcheck"
+          LIMIT="${{ github.event.inputs.limit || '0' }}"
+          python3 bench/run_corpus.py --corpus bench/corpus.txt --bin "$BIN" --limit "$LIMIT" --out bench/REPORT.md --json-out bench/summary.json
+      - name: Publish report to job summary
+        if: always()
+        run: |
+          [ -f bench/REPORT.md ] && cat bench/REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload benchmark report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shipcheck-corpus-report
+          path: |
+            bench/REPORT.md
+            bench/summary.json
+          retention-days: 30
