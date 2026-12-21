@@ -1,0 +1,72 @@
+name: ShipCheck Mega Corpus Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      per_query:
+        description: "Repos discovered per category (10 categories)"
+        required: false
+        default: "20"
+      pages:
+        description: "GitHub Search pages per category (1-3)"
+        required: false
+        default: "1"
+      limit:
+        description: "Max total repos to scan (0 = all discovered)"
+        required: false
+        default: "150"
+  schedule:
+    # Weekly every Sunday at 05:00 UTC (07:00 Cairo)
+    - cron: "0 5 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  mega-benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build shipcheck-cli (release)
+        run: cargo build --release -p shipcheck-cli
+
+      - name: Discover diverse public GitHub repos
+        run: |
+          python3 bench/discover_corpus.py \
+            --seed bench/corpus.txt \
+            --out bench/corpus_mega.txt \
+            --per-query "${{ github.event.inputs.per_query || '20' }}" \
+            --pages "${{ github.event.inputs.pages || '1' }}"
+
+      - name: Run ShipCheck across mega corpus
+        run: |
+          BIN="./target/release/shipcheck-cli"
+          [ -x "$BIN" ] || BIN="./target/release/shipcheck"
+          python3 bench/run_corpus.py \
+            --corpus bench/corpus_mega.txt \
+            --bin "$BIN" \
+            --limit "${{ github.event.inputs.limit || '150' }}" \
+            --timeout 90 \
+            --out bench/MEGA_REPORT.md \
+            --json-out bench/mega_summary.json
+
+      - name: Publish mega report to job summary
+        if: always()
+        run: |
+          [ -f bench/MEGA_REPORT.md ] && cat bench/MEGA_REPORT.md >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload mega benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shipcheck-mega-report
+          path: |
+            bench/corpus_mega.txt
+            bench/MEGA_REPORT.md
+            bench/mega_summary.json
+          retention-days: 30
