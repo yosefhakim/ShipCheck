@@ -56,3 +56,11 @@ supabase/auth
 stripe/stripe-node
 stripe/stripe-php
 OWASP/CheatSheetSeries
+
+# --- Intentionally Vulnerable Training Apps (True-Positive Recall Tests) ---
+juice-shop/juice-shop
+digininja/DVWA
+adeyosemanputra/pygoat
+appsecco/dvna
+OWASP/RailsGoat
+OWASP/WebGoat

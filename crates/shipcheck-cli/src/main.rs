@@ -77,13 +77,14 @@ fn render_json(target: &str, report: &ScanReport, duration_ms: f64) -> String {
     for (idx, f) in report.findings.iter().enumerate() {
         let comma = if idx + 1 < report.findings.len() { "," } else { "" };
         out.push_str(&format!(
-            "    {{\"rule\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"message\":\"{}\",\"auto_fix\":\"{}\"}}{}\n",
+            "    {{\"rule\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"message\":\"{}\",\"auto_fix\":\"{}\",\"snippet\":\"{}\"}}{}\n",
             json_escape(f.rule),
             severity_str(&f.severity),
             json_escape(&f.file),
             f.line,
             json_escape(&f.message),
             json_escape(&f.auto_fix),
+            json_escape(&f.snippet),
             comma
         ));
     }
