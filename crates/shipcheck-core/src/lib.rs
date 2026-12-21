@@ -11,6 +11,13 @@
 //! - 18 high-signal security rules incl. SSRF, Open Redirect, JWT none, SSTI,
 //!   hardcoded DB URIs, SQLi, Command Injection, Deserialization, XSS, TLS
 
+pub mod context;
+pub mod confidence;
+pub mod secrets;
+pub mod taint;
+pub mod sarif;
+pub mod mcp;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -1103,5 +1110,71 @@ mod tests {
         let pats = vec!["generated/".to_string()];
         assert!(is_ignored_by_file("src/generated/api.rs", &pats));
         assert!(!is_ignored_by_file("src/main.rs", &pats));
+    }
+}
+
+
+#[cfg(test)]
+mod v2_brain_tests {
+    use super::context::{classify_line, classify_path, FindingContext};
+    use super::secrets::assess_secret;
+    use super::taint::analyze_window;
+    use super::sarif::{render_sarif, SarifResult};
+    use super::mcp::handle_mcp_request;
+
+    #[test]
+    fn context_classifies_without_hiding() {
+        assert_eq!(classify_path("src/auth.rs"), FindingContext::Production);
+        assert_eq!(classify_path("database/factories/UserFactory.php"), FindingContext::Factory);
+        assert_eq!(classify_path("packages/next/src/compiled/semver/index.js"), FindingContext::VendoredBundle);
+        assert_eq!(classify_line("package.json", r#""DATABASE_URL=${DATABASE_URL:-postgres://localhost:5432/db}""#), FindingContext::ConfigFallback);
+    }
+
+    #[test]
+    fn secret_classifier_separates_env_names_from_real_tokens() {
+        let env_name = assess_secret("rust/client.rs", r#"if meta.auth_env == "DASHSCOPE_API_KEY" {"#);
+        assert!(!env_name.is_likely_real);
+
+        let i18n = assess_secret("src/i18n/locales/ko.json", r#""apiKeyPlaceholder": "GeminiKeyHere123456""#);
+        assert!(!i18n.is_likely_real);
+
+        let fake_tok = format!("{}{}", "sk_live_", "51TestToken99887766554433");
+        let line = format!("let key = \"{fake_tok}\";");
+        let live = assess_secret("src/pay.rs", &line);
+        assert!(live.is_likely_real);
+        assert!(live.confidence >= 0.90);
+    }
+
+    #[test]
+    fn taint_tracks_source_and_sanitizer() {
+        let risky = analyze_window("sql_injection_risk", "let q = format!(\"SELECT * FROM u WHERE id={}\", req.query.id);");
+        assert!(risky.has_source && !risky.has_sanitizer && risky.confidence > 0.85);
+
+        let safe = analyze_window("sql_injection_risk", "db.prepare(\"SELECT * FROM u WHERE id=?\").bind(req.query.id);");
+        assert!(safe.has_source && safe.has_sanitizer && safe.confidence < 0.50);
+    }
+
+    #[test]
+    fn sarif_outputs_valid_v2_1_0_header() {
+        let s = render_sarif("2.0.0", &[SarifResult {
+            rule_id: "sql_injection_risk".to_string(),
+            level: "error".to_string(),
+            message: "Untrusted input flows into SQL".to_string(),
+            uri: "src/db.rs".to_string(),
+            line: 42,
+        }]);
+        assert!(s.contains("\"version\":\"2.1.0\""));
+        assert!(s.contains("sql_injection_risk"));
+    }
+
+    #[test]
+    fn mcp_handles_initialize_tools_list_and_call() {
+        let init = handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).unwrap();
+        assert!(init.contains("shipcheck-mcp"));
+        let list = handle_mcp_request(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
+        assert!(list.contains("shipcheck_assess_secret"));
+        assert!(list.contains("shipcheck_analyze_taint"));
+        let call = handle_mcp_request(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"shipcheck_assess_secret","arguments":{"path":"src/i18n/en.json","line":"apiKeyPlaceholder"}}}"#).unwrap();
+        assert!(call.contains("is_likely_real=false"));
     }
 }
