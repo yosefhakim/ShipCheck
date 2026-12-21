@@ -1,1 +1,21 @@
+# ShipCheck Real-World Corpus Benchmark
+# Public GitHub repos (shallow-cloned with --depth 1)
 
+yosefhakim/laravel-paymob
+yosefhakim/ShipCheck
+tokio-rs/axum
+clap-rs/clap
+serde-rs/json
+hyperium/hyper
+dtolnay/anyhow
+BurntSushi/ripgrep
+rust-lang/mdBook
+actix/actix-web
+laravel/laravel
+laravel/prompts
+spatie/laravel-permission
+nunomaduro/collision
+expressjs/express
+sindresorhus/ky
+colinhacks/zod
+vitejs/vite
